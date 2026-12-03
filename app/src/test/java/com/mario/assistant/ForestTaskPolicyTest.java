@@ -133,8 +133,8 @@ public class ForestTaskPolicyTest {
         assertEquals("标题命中跳过规则", d.reason);
     }
 
-    /** 真机 11-25 失败 / 11-27 成功对照：玩一玩类行浏览后按钮没变时值得再浏览一次。 */
-    @Test public void gameBrowseRowsAreMarkedForSecondChance() {
+    /** 真机 12-02 / 12-03：玩一玩落地页的 15 秒文案常晚于首次探测，首次直接按小游戏 15 秒。 */
+    @Test public void gameBrowseRowsAreMarkedForGameDefault() {
         assertTrue(ForestTaskPolicy.isGameBrowse("玩一玩青云诀之伏魔"));
         assertTrue(ForestTaskPolicy.isGameBrowse("玩一玩几何王国"));
         assertFalse(ForestTaskPolicy.isGameBrowse("逛一逛菜鸟裹酱"));

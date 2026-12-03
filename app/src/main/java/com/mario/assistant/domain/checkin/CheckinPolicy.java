@@ -5,7 +5,8 @@ import com.mario.assistant.domain.model.TextBlock;
 import java.util.List;
 
 /**
- * 每日签到的 OCR 匹配策略：全部精确文案 + 几何带 + 唯一候选，歧义即放弃。
+ * 每日签到的 OCR 匹配策略：动作按钮精确文案 + 几何带 + 唯一候选，歧义即放弃。
+ * 仅标签页右上角入口容忍 OCR 把图标/形近字读成前缀（真机比亚迪「白签到/日签到/自签到」）。
  * 签到页同屏常有推广按钮，宁可找不到也不泛化点击（与携程 SigninPolicy 同一边界）。
  */
 public final class CheckinPolicy {
@@ -49,10 +50,25 @@ public final class CheckinPolicy {
         return uniqueExact(boxes, label, height * 88 / 100, Integer.MAX_VALUE, 0);
     }
 
-    /** 标签页右上角签到入口：顶栏 20% 带内、右半屏、唯一匹配；容忍按钮图标被 OCR 成前缀（如「6签到」）。 */
+    /**
+     * 标签页右上角签到入口：顶栏 20% 带内、右半屏、唯一匹配。
+     * 容忍按钮图标/形近字被 OCR 读成前缀：真机比亚迪的入口实测读成「6签到」「六签到」，
+     * 也会被读成「白签到」「日签到」「自签到」「自已签到」。改按“以签到结尾、最多两个前导字”匹配，
+     * 「签到规则」「签到福利」「签到VIP」这类后缀不同或过长的推广文案仍不匹配。
+     */
     public static TextBlock findTabEntry(List<TextBlock> boxes, String label, int width, int height) {
         if (width <= 0 || height <= 0 || label == null) return null;
-        return unique(boxes, label, 0, height * 20 / 100, width / 2, true);
+        TextBlock found = null;
+        for (TextBlock box : boxes) {
+            if (box == null || box.text == null) continue;
+            String text = stripLeadingNonCjk(box.text.replace(" ", ""));
+            if (!text.endsWith(label) || text.length() > label.length() + 2) continue;
+            if (box.top < 0 || box.bottom > height * 20 / 100) continue;
+            if (box.centerX() < width / 2) continue;
+            if (found != null) return null;
+            found = box;
+        }
+        return found;
     }
 
     /** 签到页动作按钮：按优先级全屏唯一精确匹配。 */
@@ -124,17 +140,16 @@ public final class CheckinPolicy {
 
     private static TextBlock uniqueExact(List<TextBlock> boxes, String label,
                                          int minTop, int maxBottom, int minCenterX) {
-        return unique(boxes, label, minTop, maxBottom, minCenterX, false);
+        return unique(boxes, label, minTop, maxBottom, minCenterX);
     }
 
     private static TextBlock unique(List<TextBlock> boxes, String label,
-                                    int minTop, int maxBottom, int minCenterX, boolean stripIcon) {
+                                    int minTop, int maxBottom, int minCenterX) {
         if (boxes == null || label == null) return null;
         TextBlock found = null;
         for (TextBlock box : boxes) {
             if (box == null || box.text == null) continue;
             String text = box.text.replace(" ", "");
-            if (stripIcon) text = stripLeadingNonCjk(text);
             if (!label.equals(text)) continue;
             if (box.top < minTop || box.bottom > maxBottom) continue;
             if (box.centerX() < minCenterX) continue;

@@ -155,4 +155,15 @@ public class AdPromptMatcherTest {
         assertTrue(AdPromptMatcher.hasReward(Collections.singletonList(new TextBlock("恭喜已获得奖励", 1, 1, 100, 50))));
         assertFalse(AdPromptMatcher.hasReward(Collections.singletonList(new TextBlock("看15秒可获得奖励", 1, 1, 100, 50))));
     }
+
+    @Test public void rewardBadgeToleratesOcrMisread() {
+        // 真机 12-01 09:01 起点内广告结束页：OCR 把「获得」读成「狭得」
+        assertTrue(AdPromptMatcher.hasReward(Collections.singletonList(
+                new TextBlock("許恭喜已狭得奖励", 1, 1, 100, 50))));
+        assertTrue(AdPromptMatcher.isRewardText("恭喜获得奖励"));
+        assertTrue(AdPromptMatcher.isRewardText("恭喜您已获得奖励"));
+        assertFalse(AdPromptMatcher.isRewardText("恭喜发财，奖励多多"));
+        assertFalse(AdPromptMatcher.isRewardText("看15秒可获得奖励"));
+        assertFalse(AdPromptMatcher.hasReward(null));
+    }
 }

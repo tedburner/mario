@@ -133,9 +133,24 @@ public final class AdPromptMatcher {
     }
 
     public static boolean hasReward(List<TextBlock> boxes) {
+        if (boxes == null) return false;
         for (TextBlock box : boxes) {
-            if (box != null && box.text != null && box.text.replace(" ", "").contains("恭喜已获得奖励")) return true;
+            if (box == null || box.text == null) continue;
+            if (isRewardText(box.text.replace(" ", ""))) return true;
         }
         return false;
     }
+
+    /**
+     * 广告结束页奖励角标：真机 OCR 会把「恭喜已获得奖励」读成「恭喜已狭得奖励」
+     * （12-01 09:01 实测），只认精确文案会让结束页永远关不掉。这里要求「恭喜」与「奖励」
+     * 之间最多 4 个字，覆盖已获得/已狭得/已戌得等形近误读。
+     */
+    public static boolean isRewardText(String text) {
+        if (text == null) return false;
+        return REWARD_PATTERN.matcher(text.replace(" ", "")).find();
+    }
+
+    private static final java.util.regex.Pattern REWARD_PATTERN =
+            java.util.regex.Pattern.compile("恭喜[^，,。.!！?？]{0,4}奖励");
 }

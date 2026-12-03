@@ -58,8 +58,8 @@ public final class ForestTaskPolicy {
     }
 
     /**
-     * 「玩一玩」类小游戏行：首次浏览常不够，按钮仍「去看看」时值得再浏览一次，
-     * 之后行会变「去抽奖」走抽奖链收尾（真机 11-25 失败 / 11-27 成功对照）。
+     * 「玩一玩」类小游戏行：落地页常常晚于 6 秒才渲染「浏览15秒」，甚至不显示时长；
+     * 真机 12-02 与 12-03 两次都只能靠第二次浏览完成，首次直接用 15 秒避免白跑一轮。
      */
     public static boolean isGameBrowse(String title) {
         return normalize(title).contains("玩一玩");

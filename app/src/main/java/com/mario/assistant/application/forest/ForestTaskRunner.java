@@ -66,8 +66,12 @@ public final class ForestTaskRunner implements TaskRunner {
     private boolean usedGesture;
     private boolean energyProbed;
     private boolean energyCollected;
-    /** 本任务已用 OCR 读过落地页的「浏览Ns」要求：一次运行只读一次。 */
+    /** 本任务已用 OCR 读到落地页的「浏览Ns」要求；未读到时每 2 秒重试，直到读到或离开页面。 */
     private boolean browseProbed;
+    private long browseProbeAt;
+    /** 重试时的最短停留：首次浏览不够的任务第二次直接给 15 秒，不再按默认 10 秒空转。 */
+    private int browseFloorSeconds;
+    private boolean browseRetryBoost;
     private boolean returnBacked;
     private boolean claimMode;
     private int returnBacks;
@@ -123,8 +127,9 @@ public final class ForestTaskRunner implements TaskRunner {
     private static final int OCR_DRAW = 1;
     private static final int OCR_DISMISS = 2;
     private static final int OCR_BROWSE_CLAIM = 3;
-    private static final int OCR_TAB = 4;
     private static final int OCR_BROWSE_SCAN = 4;
+    /** 必须与 OCR_BROWSE_SCAN 区分：同值时 OCR_TAB 的截图会被市集扫描分支吞掉，切池永远不执行。 */
+    private static final int OCR_TAB = 5;
     private int treasureCloseTaps;
     private int treasureBackTaps;
     /** 「还有N次机会」有时读不到，签到/领取成功就记一笔待抽，保证机会不会被漏掉。 */
@@ -337,11 +342,11 @@ public final class ForestTaskRunner implements TaskRunner {
             } else if (same.kind == ForestTask.Kind.CLAIM || same.kind == ForestTask.Kind.DRAW) {
                 // 浏览任务完成后行会变成「立即领取」或「去抽奖」，这一跳是正常后续动作，不算失败
                 log("「" + title + "」已变成「" + same.cta + "」，继续执行后续动作。");
-            } else if (ForestTaskPolicy.isGameBrowse(title)
-                    && progress.recordBrowseFailure(title) <= ForestTaskProgress.MAX_BROWSE_FAILURES) {
-                // 真机 11-25：小游戏首次浏览（默认 10 秒）不够，行仍是「去看看」；
-                // 11-27 同一行第二次停留后变「去抽奖」完成。只多给一次，避免在永不完成的行上空转。
-                log("「" + title + "」浏览后仍可点击，再给一次浏览机会。");
+            } else if (progress.recordBrowseFailure(title) <= ForestTaskProgress.MAX_BROWSE_FAILURES) {
+                // 真机 11-25/12-02：默认 10 秒不够的任务（小游戏、落地页读秒 15 秒）行仍是「去看看」；
+                // 第二次直接给 15 秒，避免再次按默认时长空转。只多给一次，防止在永不完成的行上打转。
+                browseRetryBoost = true;
+                log("「" + title + "」浏览后仍可点击，再给一次 15 秒浏览机会。");
             } else {
                 progress.markStuck(title);
                 log("「" + title + "」浏览后仍可点击，未确认完成，已跳过。");
@@ -410,7 +415,12 @@ public final class ForestTaskRunner implements TaskRunner {
         drawMode = next.kind == ForestTask.Kind.DRAW;
         treasureMode = next.kind == ForestTask.Kind.BROWSE && next.title.contains("寻宝");
         lastClickWasClaim = claimMode;
-        browseSeconds = next.browseSeconds();
+        browseFloorSeconds = browseRetryBoost ? 15 : 0;
+        browseRetryBoost = false;
+        browseSeconds = Math.max(next.browseSeconds(), browseFloorSeconds);
+        if (browseFloorSeconds > 0) {
+            log("森林：「" + next.title + "」按重试策略停留 " + browseSeconds + " 秒。");
+        }
         tapLeft = next.left;
         tapTop = next.top;
         tapRight = next.right;
@@ -419,6 +429,7 @@ public final class ForestTaskRunner implements TaskRunner {
         energyProbed = false;
         energyCollected = false;
         browseProbed = false;
+        browseProbeAt = 0;
         stage = 1;
         stageAt = now;
         priorKey = null;
@@ -540,7 +551,20 @@ public final class ForestTaskRunner implements TaskRunner {
                 }
                 return;
             }
-            if (!browseProbed && elapsed > 2500) probeBrowseSeconds();
+            if (browseSeconds == 10 && !browseProbed && elapsed >= 6000
+                    && (targetPackage == null || ALIPAY.equals(targetPackage))) {
+                if (ForestTaskPolicy.isGameBrowse(taskTitle)) {
+                    // 小游戏落地页的「浏览15秒」常晚于 6 秒才渲染，甚至不显示；首跳直接给 15 秒
+                    browseSeconds = 15;
+                    log("森林：「" + taskTitle + "」小游戏未读到时长，按 15 秒停留返回。");
+                } else {
+                    // 支付宝内页的「逛一逛/看一看」很多只是进入即完成，落地页也没有读秒文案；
+                    // 探测两次（4.5s/6.5s）仍没读到时长才按 5 秒短停留返回，行仍可点会走一次 15 秒重试。
+                    browseSeconds = 5;
+                    log("森林：「" + taskTitle + "」落地页未标注浏览时长，按 5 秒短停留返回。");
+                }
+            }
+            maybeProbeBrowseSeconds(now, elapsed);
             if (!energyProbed && elapsed > 2500) probeEnergyPage();
             return;
         }
@@ -554,7 +578,16 @@ public final class ForestTaskRunner implements TaskRunner {
             }
             return;
         }
-        if (!browseProbed && elapsed > 2500) probeBrowseSeconds();
+        maybeProbeBrowseSeconds(now, elapsed);
+    }
+
+    /** 落地页时长探测的节流：读到即停；没读到时每 2 秒重试，覆盖页面渲染慢于首次探测的情况。 */
+    private void maybeProbeBrowseSeconds(long now, long elapsed) {
+        if (browseProbed || elapsed < 2500) return;
+        if (browseProbeAt > 0 && now - browseProbeAt < 2000) return;
+        if (host.ocr().busy()) return;
+        browseProbeAt = now;
+        probeBrowseSeconds();
     }
 
     /**
@@ -562,10 +595,10 @@ public final class ForestTaskRunner implements TaskRunner {
      * 任务行内没有时长文案（22/22 全走默认值，真机 2026-11-17），「浏览5秒」「浏览30s」
      * 只出现在落地页上：5 秒的任务不必陪等 15 秒，30 秒的提前知道可以避免返回后
      * 「浏览后仍可点击」再点一次的双倍开销。
+     * 真机 12-02：玩一玩首次探测只做一次、页面读秒文案还没渲染就被 10 秒默认值带走，
+     * 白跑一轮后第二次才读到 15 秒；改为每 2 秒重试直到读到。
      */
     private void probeBrowseSeconds() {
-        if (host.ocr().busy()) return;
-        browseProbed = true;
         host.ocr().recognize(boxes -> {
             if (!token.isCurrent() || stage != 1 || boxes == null) return;
             for (TextBlock box : boxes) {
@@ -574,6 +607,8 @@ public final class ForestTaskRunner implements TaskRunner {
                 if (!matcher.find()) continue;
                 try {
                     int seconds = Math.max(5, Math.min(60, Integer.parseInt(matcher.group(1))));
+                    seconds = Math.max(seconds, browseFloorSeconds);
+                    browseProbed = true;
                     if (seconds != browseSeconds) {
                         browseSeconds = seconds;
                         log("森林：「" + taskTitle + "」落地页要求浏览 " + seconds
@@ -724,8 +759,9 @@ public final class ForestTaskRunner implements TaskRunner {
                     log("森林：已自动回到奖励页，继续查找任务。");
                     return;
                 }
-                // 主页上的入口文案是「领奖」，奖励弹窗里才是「领奖励」；用「领奖」兼容两者
-                TextBlock entry = findOcr(boxes, "领奖");
+                // 主页上的入口文案是「领奖」，奖励弹窗里才是「领奖励」；用「领奖」兼容两者。
+                // 必须精确匹配：支付宝首页「大盘晴雨表」卡片也有「领奖集卡」，contains 会误点进股票页。
+                TextBlock entry = findOcrLabel(boxes, "领奖励", "领奖");
                 if (entry != null && allow(ActionGuard.Surface.NAVIGATION, entry.text)) {
                     recoverStep = 2;
                     stageAt = at;
@@ -1244,7 +1280,7 @@ public final class ForestTaskRunner implements TaskRunner {
         List<UiNode> tabs = new ArrayList<>();
         for (UiNode node : tree.nodes) {
             if (node == null || !node.visible || !node.hasBounds() || !node.inViewport()) continue;
-            if (node.text == null || !node.text.contains("主题装扮")) continue;
+            if (node.text == null || !node.text.contains("装扮")) continue;
             if (node.bottom - node.top > tree.height * 12 / 100) continue;
             tabs.add(node);
         }
@@ -1494,15 +1530,17 @@ public final class ForestTaskRunner implements TaskRunner {
         }
         if (purpose == OCR_TAB) {
             // 「XX主题装扮」奖池 tab：树里读不到，按 OCR 框点击；两个 tab 按 left 排序轮流点
+            int screenHeight = host.env().screenHeight();
             List<TextBlock> tabs = new ArrayList<>();
             for (TextBlock block : boxes) {
-                if (block != null && block.hasBounds() && block.text != null
-                        && block.text.replace(" ", "").contains("主题装扮")) {
-                    tabs.add(block);
-                }
+                if (block == null || !block.hasBounds() || block.text == null) continue;
+                // 容忍「主题」被 OCR 吞字，只要求「装扮」；限定页顶，避免误匹配任务标题里的装扮
+                if (!block.text.replace(" ", "").contains("装扮")) continue;
+                if (screenHeight > 0 && block.top > screenHeight * 25 / 100) continue;
+                tabs.add(block);
             }
             if (tabs.isEmpty()) {
-                log("森林：OCR 未读到奖池 tab，放弃切换（单池收尾）。");
+                log("森林：OCR 未读到奖池 tab（页顶文本=" + ocrSummary(boxes) + "），稍后重试。");
                 return;
             }
             tabs.sort((a, b) -> a.left - b.left);
@@ -1623,6 +1661,19 @@ public final class ForestTaskRunner implements TaskRunner {
         if (boxes == null) return null;
         for (TextBlock box : boxes) {
             if (box != null && box.text != null && box.text.contains(needle)) return box;
+        }
+        return null;
+    }
+
+    /** 精确匹配（去掉图标/箭头等非汉字噪声），避免「领奖」误配支付宝首页的「领奖集卡」。 */
+    private static TextBlock findOcrLabel(List<TextBlock> boxes, String... labels) {
+        if (boxes == null) return null;
+        for (TextBlock box : boxes) {
+            if (box == null || box.text == null || !box.hasBounds()) continue;
+            String text = box.text.replaceAll("[^\\u4e00-\\u9fa5]", "");
+            for (String label : labels) {
+                if (label.equals(text)) return box;
+            }
         }
         return null;
     }

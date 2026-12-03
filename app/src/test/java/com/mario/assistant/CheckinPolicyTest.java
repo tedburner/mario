@@ -108,6 +108,22 @@ public class CheckinPolicyTest {
         assertNull(CheckinPolicy.findTabEntry(Arrays.asList(box("6", 950, 120, 1050, 200)), "签到", W, H));
     }
 
+    @Test public void tabEntryToleratesCjkMisreadPrefix() {
+        // 真机比亚迪 11-16~12-02 的入口 OCR 从未读成精确「签到」：
+        // 白签到 35 帧、日签到 35 帧、自签到 31 帧、自已签到 2 帧，全部要能点到。
+        for (String text : new String[]{"白签到", "日签到", "自签到", "自已签到", "6签到"}) {
+            TextBlock entry = box(text, 951, 382, 1109, 427);
+            assertEquals(text, entry, CheckinPolicy.findTabEntry(Arrays.asList(entry), "签到", 1200, 2670));
+        }
+        // 前导超过两个字仍不匹配，避免把整句话当入口
+        assertNull(CheckinPolicy.findTabEntry(Arrays.asList(
+                box("今日已签到", 951, 382, 1109, 427)), "签到", 1200, 2670));
+        // 同带内出现两个变体 → 歧义放弃
+        assertNull(CheckinPolicy.findTabEntry(Arrays.asList(
+                box("白签到", 951, 382, 1109, 427),
+                box("日签到", 800, 382, 900, 427)), "签到", 1200, 2670));
+    }
+
     @Test public void actionPrefersPriorityOrderAndUniqueness() {
         TextBlock go = box("去签到", 340, 1300, 740, 1400);
         TextBlock plain = box("签到", 340, 1600, 740, 1700);

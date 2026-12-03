@@ -1112,7 +1112,11 @@ public final class WelfareTaskRunner implements TaskRunner {
             return;
         }
         if (AdPromptMatcher.hasReward(boxes)) {
-            stop("广告显示已获得奖励，请手动关闭并核对任务状态。");
+            // 点击任务后广告直接在起点内结束并显示奖励（不再跳转详情页）：
+            // 结束页是独立 Activity、会吞返回键，交给 stage 4 的残留关闭逻辑点顶部角标后继续做下一个任务。
+            // 真机 11-30 三轮都在这里直接 stop，导致整轮作废。
+            beginReturnConfirmation(host.now(), 0);
+            log("广告在起点内直接显示奖励，等待关闭结束页。");
             return;
         }
         int width = imageWidth, height = imageHeight;
@@ -1405,13 +1409,12 @@ public final class WelfareTaskRunner implements TaskRunner {
         return true;
     }
 
-    /** 激励视频结束页：顶部「恭喜…获得奖励」角标。这种页面在起点内是独立 Activity、吞返回键。 */
+    /** 激励视频结束页：顶部「恭喜…奖励」角标（容忍形近字误读）。这种页面在起点内是独立 Activity、吞返回键。 */
     private static boolean isRewardEndCard(List<TextBlock> boxes, int imageHeight) {
         if (boxes == null) return false;
         for (TextBlock box : boxes) {
             if (box == null || box.text == null) continue;
-            String text = box.text.replace(" ", "");
-            if (!text.contains("恭喜") || !text.contains("获得奖励")) continue;
+            if (!AdPromptMatcher.isRewardText(box.text)) continue;
             if (imageHeight > 0 && box.top >= imageHeight / 3) continue;
             return true;
         }
@@ -1422,7 +1425,11 @@ public final class WelfareTaskRunner implements TaskRunner {
         for (TextBlock box : boxes) {
             if (box == null || box.text == null) continue;
             String text = box.text.replace(" ", "");
-            if (!"X".equals(text) && !"x".equals(text) && !"×".equals(text)) continue;
+            boolean mark = "X".equals(text) || "x".equals(text) || "×".equals(text);
+            // 真机把左上角返回箭头和关闭键并读成「くX」（11-30 车险广告实测），
+            // 允许 1~2 个前导字符，仍限定顶部角标几何，避免误点素材里的装饰性 X。
+            if (!mark && text.length() <= 3 && (text.endsWith("X") || text.endsWith("×"))) mark = true;
+            if (!mark) continue;
             if (!isTopCornerClose(box.left, box.right, box.bottom, imageWidth, imageHeight)) {
                 continue; // 只认顶部角标（左上或右上）
             }
@@ -1445,14 +1452,12 @@ public final class WelfareTaskRunner implements TaskRunner {
     /** 广告详情页特征：底部披露文案（OCR 会把「详情」误读成「详倩」，用公共后缀判定）或奖励角标。 */
     private static boolean isAdDetailScreen(List<TextBlock> boxes) {
         boolean detailFooter = false;
-        boolean rewardBadge = false;
         for (TextBlock box : boxes) {
             if (box == null || box.text == null) continue;
             String text = box.text.replace(" ", "");
             if (text.contains("页或第三方应用") || text.contains("广告继续计时")) detailFooter = true;
-            if (text.contains("恭喜") && text.contains("获得奖励")) rewardBadge = true;
         }
-        return detailFooter || rewardBadge;
+        return detailFooter || AdPromptMatcher.hasReward(boxes);
     }
 
     /**
