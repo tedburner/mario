@@ -142,6 +142,22 @@ public final class AdPromptMatcher {
     }
 
     /**
+     * 起点内嵌广告落地页（如京东商品页）顶部的激励提示「点击商品额外得2点币」。
+     * 真机 12-26 15:05：这类页面在前台仍是起点包名，返回后停在上面；OCR 既没有底部披露行
+     * 也没有奖励角标，stage 4 认不出是广告详情页，干等 45 秒误报「未能确认返回后的奖励」，
+     * 而同一时刻福利中心里「限时惊喜」已经变成「已领取」。
+     */
+    public static boolean hasAdIncentive(List<TextBlock> boxes) {
+        if (boxes == null) return false;
+        for (TextBlock box : boxes) {
+            if (box == null || box.text == null) continue;
+            String text = box.text.replace(" ", "");
+            if (text.contains("点击") && text.contains("点币")) return true;
+        }
+        return false;
+    }
+
+    /**
      * 广告结束页奖励角标：真机 OCR 会把「恭喜已获得奖励」读成「恭喜已狭得奖励」
      * （12-01 09:01 实测），只认精确文案会让结束页永远关不掉。这里要求「恭喜」与「奖励」
      * 之间最多 4 个字，覆盖已获得/已狭得/已戌得等形近误读。

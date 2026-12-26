@@ -40,6 +40,17 @@ public class AdPromptMatcherTest {
             assertNull(variant, AdPromptMatcher.findDetails(Arrays.asList(PROMPT, lookalike, ACTION), W, H));
         }
     }
+    /** 真机 12-26 15:05：京东商品详情落地页顶部「点击商品额外得2点币」（OCR 偶误读为「颜外得」）。 */
+    @Test public void detectsAdLandingIncentiveBanner() {
+        assertTrue(AdPromptMatcher.hasAdIncentive(Arrays.asList(
+                new TextBlock("点击商品额外得2点币", 100, 320, 700, 360))));
+        assertTrue(AdPromptMatcher.hasAdIncentive(Arrays.asList(
+                new TextBlock("点击商品颜外得2点币", 100, 320, 700, 360))));
+        assertFalse(AdPromptMatcher.hasAdIncentive(Arrays.asList(
+                new TextBlock("完成3个广告任务得奖励", 50, 900, 600, 950),
+                new TextBlock("去完成", 900, 900, 1050, 950))));
+    }
+
     @Test public void refusesWithoutPlatformDisclosure() {
         assertNull(AdPromptMatcher.findDetails(Arrays.asList(PROMPT, ACTION), W, H));
     }

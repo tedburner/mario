@@ -28,18 +28,39 @@ public final class ForestTaskProgress {
     private final Set<String> stuck = new LinkedHashSet<>();
     private final Map<String, Integer> claimFailures = new HashMap<>();
     private final Map<String, Integer> browseFailures = new HashMap<>();
+    /** 判完成时行上的按钮文案：用于识别同一标题后来换成了另一种可点任务。 */
+    private final Map<String, String> doneCta = new HashMap<>();
 
     public void markDone(String title) {
+        markDone(title, null);
+    }
+
+    public void markDone(String title, String cta) {
         if (isBlank(title)) return;
         stuck.remove(title);
         browseFailures.remove(title);
         done.add(title);
+        if (isBlank(cta)) doneCta.remove(title);
+        else doneCta.put(title, cta);
     }
 
     public void markStuck(String title) {
         if (isBlank(title)) return;
         done.remove(title);
+        doneCta.remove(title);
         stuck.add(title);
+    }
+
+    /**
+     * 已判完成的标题，行上却换成了另一种可点入口：同一行进入了新的任务阶段。
+     * 真机 12-26：「森林广场」按「去看看」做完两轮记完成（ROUNDS_DONE），随后行上变成
+     * 「去践行」新任务，台账只按标题结算，整行再也不会执行。同一入口（可重复任务仍挂
+     * 「去看看」）返回 false，避免重复任务被反复重开。
+     */
+    public boolean doneWithDifferentCta(String title, String cta) {
+        if (isBlank(title) || isBlank(cta) || !done.contains(title)) return false;
+        String settled = doneCta.get(title);
+        return settled != null && !settled.equals(cta);
     }
 
     public boolean isDone(String title) {
@@ -57,7 +78,7 @@ public final class ForestTaskProgress {
     }
 
     /**
-     * 行变成「立即领取 / 去抽奖」时解除一切结论。
+     * 行变成「立即领取 / 去抽奖」等新入口时解除一切结论（含完成时的按钮文案），重新纳入执行。
      *
      * <p>「浏览完行消失」会被记成已完成，但奖励这时往往还没到手——过一会儿行会重新出现，
      * 按钮变成「立即领取」。如果只认 done 状态，这一行就再也不会被点，表现为
@@ -67,6 +88,7 @@ public final class ForestTaskProgress {
         if (isBlank(title)) return;
         stuck.remove(title);
         done.remove(title);
+        doneCta.remove(title);
         browseFailures.remove(title);
     }
 

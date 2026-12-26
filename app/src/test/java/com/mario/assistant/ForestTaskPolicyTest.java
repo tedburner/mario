@@ -166,23 +166,66 @@ public class ForestTaskPolicyTest {
     @Test public void settlesRowByWhatItShowsAfterTheClick() {
         ForestTask.Kind BROWSE = ForestTask.Kind.BROWSE, CLAIM = ForestTask.Kind.CLAIM, DRAW = ForestTask.Kind.DRAW;
         int max = ForestTaskProgress.MAX_BROWSE_FAILURES;
-        // 行已不可点：完成
-        assertEquals(AfterReturn.DONE, ForestTaskPolicy.afterReturn(false, false, false, null, 0));
+        // 行在视口内且已不可点：完成
+        assertEquals(AfterReturn.DONE, ForestTaskPolicy.afterReturn(true, false, false, false, null, 0));
         // 普通浏览后行仍是「去看看」：预算内再给一次，预算用完记未确认
-        assertEquals(AfterReturn.BROWSE_RETRY, ForestTaskPolicy.afterReturn(true, false, false, BROWSE, 0));
-        assertEquals(AfterReturn.STUCK, ForestTaskPolicy.afterReturn(true, false, false, BROWSE, max));
+        assertEquals(AfterReturn.BROWSE_RETRY, ForestTaskPolicy.afterReturn(true, true, false, false, BROWSE, 0));
+        assertEquals(AfterReturn.STUCK, ForestTaskPolicy.afterReturn(true, true, false, false, BROWSE, max));
         // 浏览完行变「立即领取」/「去抽奖」，或领取完变「去抽奖」：后续动作
-        assertEquals(AfterReturn.NEXT_STEP, ForestTaskPolicy.afterReturn(true, false, false, CLAIM, 0));
-        assertEquals(AfterReturn.NEXT_STEP, ForestTaskPolicy.afterReturn(true, false, false, DRAW, 0));
-        assertEquals(AfterReturn.NEXT_STEP, ForestTaskPolicy.afterReturn(true, true, false, DRAW, 0));
+        assertEquals(AfterReturn.NEXT_STEP, ForestTaskPolicy.afterReturn(true, true, false, false, CLAIM, 0));
+        assertEquals(AfterReturn.NEXT_STEP, ForestTaskPolicy.afterReturn(true, true, false, false, DRAW, 0));
+        assertEquals(AfterReturn.NEXT_STEP, ForestTaskPolicy.afterReturn(true, true, true, false, DRAW, 0));
         // 领取/抽奖入口点了没生效
-        assertEquals(AfterReturn.ENTRY_FAILED, ForestTaskPolicy.afterReturn(true, true, false, CLAIM, 0));
-        assertEquals(AfterReturn.ENTRY_FAILED, ForestTaskPolicy.afterReturn(true, true, true, DRAW, 0));
+        assertEquals(AfterReturn.ENTRY_FAILED, ForestTaskPolicy.afterReturn(true, true, true, false, CLAIM, 0));
+        assertEquals(AfterReturn.ENTRY_FAILED, ForestTaskPolicy.afterReturn(true, true, true, true, DRAW, 0));
         // 领取/抽奖成功后行变回「去看看」：可重复任务的新一轮，不是失败；预算用完按完成收尾
-        assertEquals(AfterReturn.ROUND_AGAIN, ForestTaskPolicy.afterReturn(true, true, true, BROWSE, 0));
-        assertEquals(AfterReturn.ROUND_AGAIN, ForestTaskPolicy.afterReturn(true, true, false, BROWSE, 0));
-        assertEquals(AfterReturn.ROUNDS_DONE, ForestTaskPolicy.afterReturn(true, true, true, BROWSE, max));
-        assertEquals(AfterReturn.ROUNDS_DONE, ForestTaskPolicy.afterReturn(true, true, false, BROWSE, max));
+        assertEquals(AfterReturn.ROUND_AGAIN, ForestTaskPolicy.afterReturn(true, true, true, true, BROWSE, 0));
+        assertEquals(AfterReturn.ROUND_AGAIN, ForestTaskPolicy.afterReturn(true, true, true, false, BROWSE, 0));
+        assertEquals(AfterReturn.ROUNDS_DONE, ForestTaskPolicy.afterReturn(true, true, true, true, BROWSE, max));
+        assertEquals(AfterReturn.ROUNDS_DONE, ForestTaskPolicy.afterReturn(true, true, true, false, BROWSE, max));
+    }
+
+    /**
+     * 真机 12-26：恢复路径重开奖励弹窗把列表滚回顶部，「417天」不在当前视口就被记成已完成，
+     * 9 分钟后同一行还挂着「去保护」。当前帧没看见 ≠ 行消失 ≠ 完成。
+     */
+    @Test public void rowOutOfViewportIsNotTreatedAsDone() {
+        ForestTask.Kind BROWSE = ForestTask.Kind.BROWSE, CLAIM = ForestTask.Kind.CLAIM;
+        assertEquals(AfterReturn.UNVERIFIED,
+                ForestTaskPolicy.afterReturn(false, false, false, false, null, 0));
+        assertEquals(AfterReturn.UNVERIFIED,
+                ForestTaskPolicy.afterReturn(false, false, false, false, BROWSE, 0));
+        assertEquals(AfterReturn.UNVERIFIED,
+                ForestTaskPolicy.afterReturn(false, false, true, false, CLAIM, 0));
+        // 别的结算不受影响
+        assertEquals(AfterReturn.DONE,
+                ForestTaskPolicy.afterReturn(true, false, false, false, null, 0));
+    }
+
+    /**
+     * 真机 12-26：奖励页里的进度碎片与 PK 横幅不是任务行：
+     * 「417天/去保护」「153.5g12天/去领取」「376.5g13天/去看看」「当前落后快去赚能量反超吧/逛一逛」。
+     */
+    @Test public void skipsProgressFragmentsAndBannerRows() {
+        assertEquals(ForestTask.Kind.SKIP, ForestTaskPolicy.decide(
+                "417天", "去保护", "", INSTALLED).kind);
+        assertEquals(ForestTask.Kind.SKIP, ForestTaskPolicy.decide(
+                "153.5g12天", "去领取", "", INSTALLED).kind);
+        assertEquals(ForestTask.Kind.SKIP, ForestTaskPolicy.decide(
+                "376.5g13天", "去看看", "", INSTALLED).kind);
+        assertEquals(ForestTask.Kind.SKIP, ForestTaskPolicy.decide(
+                "当前落后快去赚能量反超吧", "逛一逛", "", INSTALLED).kind);
+        // 真实任务标题不受碎片规则影响
+        assertEquals(ForestTask.Kind.BROWSE, ForestTaskPolicy.decide(
+                "连续7天收自己能量", "去看看", "", INSTALLED).kind);
+    }
+
+    /** 真机 12-25/12-26：「公益林」领完后变「去录音」，需要真的录音，浏览只会白耗 15 秒。 */
+    @Test public void skipsRecordingTaskCta() {
+        ForestTaskPolicy.Decision d = ForestTaskPolicy.decide(
+                "公益林", "去录音", "", INSTALLED);
+        assertEquals(ForestTask.Kind.SKIP, d.kind);
+        assertTrue(d.reason.contains("录音"));
     }
 
     /** 真机 12-02 / 12-03：玩一玩落地页的 15 秒文案常晚于首次探测，首次直接按小游戏 15 秒。 */

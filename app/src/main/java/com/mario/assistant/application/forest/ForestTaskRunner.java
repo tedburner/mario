@@ -20,7 +20,11 @@ import com.mario.assistant.infrastructure.system.DeviceEnvironment;
 import com.mario.assistant.infrastructure.ui.Diag;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -139,6 +143,10 @@ public final class ForestTaskRunner implements TaskRunner {
     private boolean treasureBrowseClaim;
     /** 最近一次奖励页扫描解析出的任务行：超时收尾时列出「没轮到」的行，用户不用再猜。 */
     private List<ForestTask> lastTasks = Collections.emptyList();
+    /** 点击后返回时行不在视口（如恢复路径重开奖励弹窗把列表滚回顶部）：待再次看到核对，不当作完成。 */
+    private final Set<String> pendingVerify = new LinkedHashSet<>();
+    /** 同一行连续「返回后不在视口」的次数，防止反复看不到时无限重试。 */
+    private final Map<String, Integer> verifyMisses = new HashMap<>();
     private int treasureTopSwipes;
     private long treasureTopSwipeAt;
     private long treasureScanAt;
@@ -251,7 +259,7 @@ public final class ForestTaskRunner implements TaskRunner {
     @Override public void onTick(long now) {
         if (finished || !token.isCurrent()) return;
         if (now >= deadline) {
-            stop("森林任务超时停止；" + progress.summary() + unattemptedSummary() + "。");
+            stop("森林任务超时停止；" + summary() + unattemptedSummary() + "。");
             return;
         }
         try {
@@ -333,6 +341,23 @@ public final class ForestTaskRunner implements TaskRunner {
                 host.env()::isInstalled);
         lastTasks = tasks;
         log("forest tasks=" + ForestTaskParser.describe(tasks));
+        // 交易类入口（真机 12-26 幻影「去下单」）的原始节点几何：先取证再定标题配对阈值。
+        for (ForestTask task : tasks) {
+            if (task.kind == ForestTask.Kind.SKIP && task.reason != null
+                    && task.reason.startsWith("交易/安装类入口")) {
+                log("森林：交易类入口几何 " + task.title + "/" + task.cta + " cta=["
+                        + task.left + "," + task.top + "," + task.right + "," + task.bottom + "] "
+                        + bandGeometry(tree, task));
+            }
+        }
+        // 待核对的行重新出现在屏上：只有看到它当前状态（不再可点）才算完成；看不到不等于完成。
+        for (ForestTask task : tasks) {
+            if (!pendingVerify.contains(task.title) || task.actionable()) continue;
+            pendingVerify.remove(task.title);
+            verifyMisses.remove(task.title);
+            progress.markDone(task.title, task.cta);
+            log("森林：「" + task.title + "」已确认完成。");
+        }
         // 之前判过「浏览后仍可点」或「行已消失」的任务，一旦行上出现领取/抽奖入口，就该重新做一次
         for (ForestTask task : tasks) {
             if (task.kind != ForestTask.Kind.CLAIM && task.kind != ForestTask.Kind.DRAW) continue;
@@ -341,16 +366,37 @@ public final class ForestTaskRunner implements TaskRunner {
             progress.clearSettled(task.title);
             log("森林：「" + task.title + "」已出现「" + task.cta + "」，重新纳入执行。");
         }
+        // 已判完成的标题换成了另一种可点入口（真机 12-26：「森林广场」做完变成「去践行」）：
+        // 台账只按标题结算会整行漏做；同一入口不重开，避免可重复任务打转。
+        for (ForestTask task : tasks) {
+            if (!task.actionable() || !progress.doneWithDifferentCta(task.title, task.cta)) continue;
+            progress.clearSettled(task.title);
+            log("森林：「" + task.title + "」行上变成「" + task.cta + "」，是新的任务阶段，重新纳入执行。");
+        }
         if (taskTitle != null) {
             String title = taskTitle;
             ForestTask same = findTask(tasks, title);
             String entry = lastClickWasDraw ? "抽奖" : "领取";
             ForestTaskPolicy.AfterReturn outcome = ForestTaskPolicy.afterReturn(
-                    same != null && same.actionable(), lastClickWasClaim, lastClickWasDraw,
+                    same != null, same != null && same.actionable(), lastClickWasClaim, lastClickWasDraw,
                     same == null ? null : same.kind, progress.browseFailures(title));
             switch (outcome) {
+                case UNVERIFIED:
+                    // 返回后行不在当前视口（恢复路径重开弹窗会重置滚动位置）：既不能当完成，也不能当失败。
+                    // 真机 12-26：「417天」被记已完成，9 分钟后同一行还挂着「去保护」；同样会误杀真实任务行。
+                    int misses = verifyMisses.merge(title, 1, Integer::sum);
+                    if (misses > ForestTaskProgress.MAX_BROWSE_FAILURES) {
+                        pendingVerify.remove(title);
+                        verifyMisses.remove(title);
+                        progress.markStuck(title);
+                        log("「" + title + "」多次返回后都不在视口，状态未确认，已跳过，收尾时列出。");
+                    } else {
+                        pendingVerify.add(title);
+                        log("「" + title + "」返回后不在当前视口，待核对（不当作已完成）。");
+                    }
+                    break;
                 case DONE:
-                    progress.markDone(title);
+                    progress.markDone(title, same == null ? null : same.cta);
                     log("「" + title + "」已完成，继续下一个任务。");
                     break;
                 case ENTRY_FAILED:
@@ -383,12 +429,16 @@ public final class ForestTaskRunner implements TaskRunner {
                     log("「" + title + "」浏览后仍可点击，再给一次 15 秒浏览机会。");
                     break;
                 case ROUNDS_DONE:
-                    progress.markDone(title);
+                    progress.markDone(title, same == null ? null : same.cta);
                     log("「" + title + "」" + entry + "已完成，本轮不再重复。");
                     break;
                 default:
                     progress.markStuck(title);
                     log("「" + title + "」浏览后仍可点击，未确认完成，已跳过。");
+            }
+            if (outcome != ForestTaskPolicy.AfterReturn.UNVERIFIED) {
+                pendingVerify.remove(title);
+                verifyMisses.remove(title);
             }
             taskTitle = null;
             claimMode = false;
@@ -398,7 +448,7 @@ public final class ForestTaskRunner implements TaskRunner {
         }
         if (attempts >= MAX_ATTEMPTS) {
             stop("森林：已点击 " + attempts + " 次，达到 " + MAX_ATTEMPTS + " 次安全网上限；"
-                    + progress.summary() + "。");
+                    + summary() + "。");
             return;
         }
         ForestTask next = null;
@@ -409,7 +459,7 @@ public final class ForestTaskRunner implements TaskRunner {
             String signature = signature(tasks);
             if (signature.equals(lastSignature)) {
                 if (++emptyScans >= 2) {
-                    stop("森林：奖励页没有更多可执行任务；" + progress.summary() + "，共点击 "
+                    stop("森林：奖励页没有更多可执行任务；" + summary() + "，共点击 "
                             + attempts + " 次。");
                     return;
                 }
@@ -418,7 +468,7 @@ public final class ForestTaskRunner implements TaskRunner {
                 lastSignature = signature;
             }
             if (scrolls >= 8) {
-                stop("森林：已滑到奖励页底部；" + progress.summary() + "，共点击 "
+                stop("森林：已滑到奖励页底部；" + summary() + "，共点击 "
                         + attempts + " 次。");
                 return;
             }
@@ -964,6 +1014,15 @@ public final class ForestTaskRunner implements TaskRunner {
             }
             return;
         }
+        // 真机 12-26：「去抽奖」/领取后打开的不只是抽奖弹窗，而是带任务列表的森林寻宝抽奖页
+        // （签到、领取机会、去兑换、逛市集 15s/30s、马上玩、每天访问、立即抽奖）。stage 3 只认
+        // 「立即抽奖→收下奖励」，页内任务整批漏做；识别到抽奖页就转入寻宝子流程。
+        UiTree pageTree = host.trees().capture();
+        if (pageTree.root != null && isTreasureTaskPage(pageTree)) {
+            log("森林：" + lotteryName() + "已进入森林寻宝抽奖页，转入寻宝流程做页内任务。");
+            enterTreasure(now);
+            return;
+        }
         if (lotteryStep <= 1 && lotteryAttempts >= 5 && elapsed > 12000) {
             // 抽奖页（或抽奖结果层）认不出来时不能整轮停掉：记一次失败，退回奖励页继续做其他任务。
             // 弹窗不是本轮点开的时候（探测到已盖着的弹窗）taskTitle 为空，台账对空标题不计数，只做恢复。
@@ -1241,6 +1300,7 @@ public final class ForestTaskRunner implements TaskRunner {
         if (treasureSignIns == 0) {
             treasureSignIns = 1; // 已签到时按钮会消失，每次进页只找一次
             UiNode signIn = findTreasureNode(tree, "签到");
+            if (signIn == null) signIn = findTreasureNode(tree, "去签到");
             if (signIn != null && allow(ActionGuard.Surface.TASK_ROW, "签到")) {
                 treasureDrawPending++;
                 tapForest(signIn.left, signIn.top, signIn.right, signIn.bottom);
@@ -1500,6 +1560,21 @@ public final class ForestTaskRunner implements TaskRunner {
         return false;
     }
 
+    /**
+     * 带任务列表的森林寻宝抽奖页（不是简单抽奖弹窗、也不是奖励弹窗本身）。
+     * 真机 12-26 抽奖页树里有「次机会」「去森林市集逛一逛」等任务文案；奖励弹窗里可能也挂着
+     * 「去抽奖」行，所以先用 isRewardPage 排除奖励页本身。
+     */
+    private static boolean isTreasureTaskPage(UiTree tree) {
+        if (isRewardPage(tree)) return false;
+        if (tree.hasText("返回森林") || tree.hasText("寻宝公益林")) return true;
+        for (UiNode node : tree.nodes) {
+            if (node == null || !node.visible || node.text == null) continue;
+            if (node.text.contains("次机会") || node.text.contains("去森林市集逛一逛")) return true;
+        }
+        return false;
+    }
+
     private static boolean isTreasurePage(UiTree tree) {
         // 抽奖结果弹窗会盖住整页，树里只剩弹窗按钮：不认出来就会误按返回
         if (tree.hasText("立即抽奖") || tree.hasText("返回森林") || tree.hasText("森林寻宝")
@@ -1536,6 +1611,8 @@ public final class ForestTaskRunner implements TaskRunner {
      * 只逛非【限时】的浏览行：限时行要升建筑/打怪，超出自动浏览的能力边界。
      * {@code skipMarket}：市集点击达到上限后跳过「去逛逛」，让 30s 游戏的「马上玩」有机会执行，
      * 避免计数延迟的市集行把浏览预算全部吃掉（真机 11-28 (0/2) 行连点 3 次才记数）。
+     * 真机 12-26 抽奖页新增「支持故宫日历·种树礼盒 / 完成可得1次抽奖次数 / 去看看」，
+     * 只认「去逛逛 / 马上玩」会把这类普通浏览任务整行漏掉。
      */
     private static UiNode findTreasureBrowse(UiTree tree, boolean skipMarket) {
         int limitedTop = Integer.MAX_VALUE;
@@ -1548,7 +1625,7 @@ public final class ForestTaskRunner implements TaskRunner {
             if (node == null || !node.visible || !node.hasBounds() || !node.inViewport()) continue;
             if (node.top >= limitedTop) continue;
             if (!skipMarket && "去逛逛".equals(node.text)) return node;
-            if ("马上玩".equals(node.text) && fallback == null) fallback = node;
+            if (("马上玩".equals(node.text) || "去看看".equals(node.text)) && fallback == null) fallback = node;
         }
         return fallback;
     }
@@ -1838,6 +1915,35 @@ public final class ForestTaskRunner implements TaskRunner {
     private static ForestTask findTask(List<ForestTask> tasks, String title) {
         for (ForestTask task : tasks) if (task.title.equals(title)) return task;
         return null;
+    }
+
+    /**
+     * 交易类入口（幻影「去下单」）上下 160px 带内所有可见文本节点的原文与坐标。
+     * 真机取证用：判断标题配对是抓到了上一行还是垂直带太宽，据此收紧阈值。
+     */
+    private static String bandGeometry(UiTree tree, ForestTask task) {
+        int ctaCenterY = (task.top + task.bottom) / 2;
+        StringBuilder sb = new StringBuilder();
+        for (UiNode node : tree.nodes) {
+            if (node == null || node.text == null || node.text.trim().isEmpty()) continue;
+            if (!node.visible || !node.hasBounds() || !node.inViewport()) continue;
+            if (Math.abs(node.centerY() - ctaCenterY) > 160) continue;
+            if (sb.length() > 0) sb.append(" | ");
+            sb.append(node.text.replace(" ", "")).append('[').append(node.left).append(',').append(node.top)
+                    .append('-').append(node.right).append(',').append(node.bottom).append(']');
+            if (sb.length() > 400) break;
+        }
+        return sb.toString();
+    }
+
+    /** 收尾汇总前把「返回后不在视口、始终没再看到」的行如实记为未确认。 */
+    private String summary() {
+        for (String title : pendingVerify) {
+            if (!progress.isSettled(title)) progress.markStuck(title);
+        }
+        pendingVerify.clear();
+        verifyMisses.clear();
+        return progress.summary();
     }
 
     private void stop(String reason) {

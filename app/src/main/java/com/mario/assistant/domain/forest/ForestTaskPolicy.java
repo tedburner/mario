@@ -1,5 +1,7 @@
 package com.mario.assistant.domain.forest;
 
+import java.util.regex.Pattern;
+
 /** 森林任务的动态分类与安全边界；任务名不硬编码，按标题关键词 + CTA 判定。 */
 public final class ForestTaskPolicy {
     public interface Installed {
@@ -20,8 +22,16 @@ public final class ForestTaskPolicy {
             // 真机 12-03～12-26 日志：「录1条乡音,保护家乡话」要录音，首次 5 秒 + 重试 15 秒共 22 次尝试 0 完成，
             // 每天白耗 ~29 秒；「去百度看蚂蚁森林」5 次 0 完成，且落地页吞返回键、恢复路径 10 次全部
             // 以「无法自动回到奖励页」收场（整轮剩余任务漏做）。只跳这两类：用「乡音」「百度看」而非整个「百度」。
-            "乡音", "百度看"
+            "乡音", "百度看",
+            // 真机 12-25：「当前落后快去赚能量反超吧」是 PK 横幅，被当成浏览任务点进去。
+            "反超"
     };
+    /**
+     * 奖励/天数进度碎片（真机 12-26：「417天/去保护」「153.5g12天/去领取」「376.5g13天/去看看」）。
+     * 它们是能量条/古树状态行的碎片，不是任务行；点进去只会白耗一轮浏览。
+     */
+    private static final Pattern PROGRESS_FRAGMENT =
+            Pattern.compile("^\\d+(?:\\.\\d+)?g?\\d*天$");
     private static final String[] INTERNAL_KEYWORDS = {
             "支付宝", "蚂蚁", "森林", "农场", "神奇海洋", "淘金币", "公益", "庄园", "芭芭", "能量", "活力值"
     };
@@ -81,7 +91,9 @@ public final class ForestTaskPolicy {
 
     /** 点击任务行后回到奖励页，这一行怎么结算（{@link #afterReturn}）。 */
     public enum AfterReturn {
-        /** 行已不可点或消失：这一步做完。 */
+        /** 返回后行不在当前视口：既不能当完成，也不能当失败，待下次看到再核对。 */
+        UNVERIFIED,
+        /** 行在视口内且已不可点：这一步做完。 */
         DONE,
         /** 点的领取/抽奖入口没生效：行上还是同一类入口。 */
         ENTRY_FAILED,
@@ -103,11 +115,16 @@ public final class ForestTaskPolicy {
      * 真机 12-26：「重新加载」两轮浏览+抽奖全部成功，收尾却被列成「未确认完成」——
      * 领取/抽奖做完后行变回「去看看」不是失败，预算用完应按完成收尾。
      *
+     * @param rowVisible           这一行在当前帧视口内；false 时看不到行，不能推断任何结论
+     * @param rowActionable        行仍在视口且可点
      * @param entryClicked         本轮点的是「立即领取」或「去抽奖」入口
      * @param browseFailuresBefore 这一行此前「浏览后仍可点」的次数（本次记账之前）
      */
-    public static AfterReturn afterReturn(boolean rowActionable, boolean entryClicked, boolean drawClicked,
-                                          ForestTask.Kind rowKind, int browseFailuresBefore) {
+    public static AfterReturn afterReturn(boolean rowVisible, boolean rowActionable, boolean entryClicked,
+                                          boolean drawClicked, ForestTask.Kind rowKind, int browseFailuresBefore) {
+        // 真机 12-26：返回时恢复路径重开奖励弹窗会把列表滚回顶部，「417天」不在视口被记成已完成，
+        // 9 分钟后同一行还挂着「去保护」。当前帧没看见 ≠ 行消失 ≠ 完成，必须交给正面证据。
+        if (!rowVisible) return AfterReturn.UNVERIFIED;
         if (!rowActionable) return AfterReturn.DONE;
         if (entryClicked && entryClickFailed(drawClicked, rowKind)) return AfterReturn.ENTRY_FAILED;
         if (rowKind == ForestTask.Kind.CLAIM || rowKind == ForestTask.Kind.DRAW) return AfterReturn.NEXT_STEP;
@@ -132,6 +149,13 @@ public final class ForestTaskPolicy {
         }
         if (action == CtaClassifier.Action.REJECT) {
             return skip("交易/安装类入口：" + c);
+        }
+        if (PROGRESS_FRAGMENT.matcher(t).matches()) {
+            return skip("进度碎片不是任务行");
+        }
+        if (c.contains("录音")) {
+            // 真机 12-25/12-26：「公益林」领完后行变「去录音」，需要真的录音，浏览 15 秒后仍挂原按钮。
+            return skip("需要录音：" + c);
         }
         if (containsAny(t, SKIP_TITLE_KEYWORDS)) {
             return skip("标题命中跳过规则");

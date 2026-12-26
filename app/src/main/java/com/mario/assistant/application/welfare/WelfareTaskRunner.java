@@ -73,7 +73,13 @@ public final class WelfareTaskRunner implements TaskRunner {
     private boolean milestoneChecked;
     /** 收尾前为核对里程碑追加的扫描次数（上下来回），用尽后只能如实报告「未确认」。 */
     private int milestoneCheckScans;
-    private static final int MAX_MILESTONE_CHECK_SCANS = 3;
+    private static final int MAX_MILESTONE_CHECK_SCANS = 4;
+    /**
+     * 本轮是否在屏上见过「限时惊喜」行的「已领取」：与里程碑同纪律的正面证据锁存。
+     * 真机 12-17～12-26 该行因标题改版漏做，收尾仍报「全部任务结束」——收尾闸门必须同时
+     * 核对它：没见过已领取就回扫，扫不出来在结果里如实注明，不笼统报完成。
+     */
+    private boolean limitedAdChecked;
     /** 本轮是否在屏上见过携程行的「已领取」：它是正面证据，不随该行滚出视口而失效。 */
     private boolean signinClaimedSeen;
     private int claimedFrames;
@@ -194,6 +200,7 @@ public final class WelfareTaskRunner implements TaskRunner {
         popupCloses = 0;
         upperScanTries = 0;
         milestoneChecked = false;
+        limitedAdChecked = false;
         milestoneCheckScans = 0;
         adFlow = new AdFlow();
         // 串联运行时上一个任务可能把前台留在其他应用：不在起点就自行唤起
@@ -358,7 +365,9 @@ public final class WelfareTaskRunner implements TaskRunner {
             if (now >= unlockDeadline) {
                 stop("阅读解锁未完成，请手动检查限时任务状态。");
             } else if (readingPhase == 1) {
-                if (now - readingStartedAt >= 90000 && !host.ocr().busy()) {
+                // 真机 12-26：90 秒里扣掉书架点书到阅读页加载（约 15～30s）后偶尔不足 60 秒，
+                // 行仍停在「再阅读1分钟解锁福利任务」，两次尝试就被判阅读解锁未生效；放宽到 120 秒留余量。
+                if (now - readingStartedAt >= 120000 && !host.ocr().busy()) {
                     if (host.env().back()) {
                         stage = 0;
                         readingPhase = 0;
@@ -521,17 +530,19 @@ public final class WelfareTaskRunner implements TaskRunner {
                         // reverseScanForPendingMilestone 两个当前帧检查都落空，直接宣布「全部任务结束」，
                         // 「完成3个广告任务得奖励（再完成1次可得）」整行漏做。与 stage 0 的收尾闸门
                         // 同纪律：回 stage 0 来回扫满次数、确认该行不在屏上才收尾；回扫途中该行
-                        // 一旦可见就会被 find() 按优先级执行。
-                        if (!milestoneChecked && milestoneCheckScans < MAX_MILESTONE_CHECK_SCANS) {
+                        // 一旦可见就会被 find() 按优先级执行。12-26 起限时惊喜行一并纳入闸门。
+                        if ((!milestoneChecked || !limitedAdChecked)
+                                && milestoneCheckScans < MAX_MILESTONE_CHECK_SCANS) {
                             stage = 0;
                             navigationAttempted = true; // 已在福利中心页，跳过 tab 导航
                             milestoneCheckSweep(boxes, imageWidth, imageHeight,
-                                    "收尾前核对「完成3个广告任务得奖励」：");
+                                    "收尾前核对里程碑与限时惊喜行：");
                             return;
                         }
+                        String unconfirmed = limitedAdChecked ? "" : "「限时惊喜」未确认；";
                         finish(signinClaimTaps > 0
-                                ? "「去携程签到领积分」奖励已领取，全部任务结束；请在福利中心核对。"
-                                : "「去携程签到领积分」已完成，但页面上没有出现「领奖励」，请在福利中心手动确认。");
+                                ? "「去携程签到领积分」奖励已领取，全部任务结束；" + unconfirmed + "请在福利中心核对。"
+                                : "「去携程签到领积分」已完成，但页面上没有出现「领奖励」；" + unconfirmed + "请在福利中心手动确认。");
                     } else {
                         nextTask("「" + currentTaskTitle + "」已返回起点；");
                     }
@@ -585,6 +596,10 @@ public final class WelfareTaskRunner implements TaskRunner {
             milestoneChecked = true;
             log("已确认「完成3个广告任务得奖励」已领取。");
         }
+        if (!limitedAdChecked && WelfareTaskLocator.limitedAdClaimed(boxes, imageWidth)) {
+            limitedAdChecked = true;
+            log("已确认「限时惊喜」任务已领取。");
+        }
         if (row == null) {
             priorReadingTarget = null;
             Diag.i(TAG, WelfareTaskLocator.describe(boxes, imageHeight));
@@ -602,16 +617,18 @@ public final class WelfareTaskRunner implements TaskRunner {
                 // 「已领取」看到一次就记住（真机 12-17/12-19）：该行在页面顶部，第一、二次回扫就把它
                 // 滑出视口，此后 claimedSignin 恒为 false，第三次的收尾闸门再也无法触发，只剩
                 // emptyScans 在页底反复上滑直到 deadline，以「已超时停止」收场——活其实都干完了。
-                if (!milestoneChecked && milestoneCheckScans < MAX_MILESTONE_CHECK_SCANS) {
+                if ((!milestoneChecked || !limitedAdChecked)
+                        && milestoneCheckScans < MAX_MILESTONE_CHECK_SCANS) {
                     milestoneCheckSweep(boxes, imageWidth, imageHeight,
-                            "收尾前核对「完成3个广告任务得奖励」：");
+                            "收尾前核对里程碑与限时惊喜行：");
                     return;
                 }
                 if (++claimedFrames >= 2) {
+                    String unconfirmed = limitedAdChecked ? "" : "「限时惊喜」未确认；";
                     finish(milestoneChecked
-                            ? "「去携程签到领积分」已领取，本轮任务全部完成；请在福利中心核对各项奖励。"
+                            ? "「去携程签到领积分」已领取，本轮任务全部完成；" + unconfirmed + "请在福利中心核对各项奖励。"
                             : "「去携程签到领积分」已领取；「完成3个广告任务得奖励」已来回扫描 "
-                                + milestoneCheckScans + " 次仍未出现，未确认其状态，请在福利中心核对。");
+                                + milestoneCheckScans + " 次仍未出现，未确认其状态；" + unconfirmed + "请在福利中心核对。");
                 }
                 return;
             }
@@ -693,7 +710,7 @@ public final class WelfareTaskRunner implements TaskRunner {
         signinTask = false;
         currentSignin = false;
         if (row.goRead) {
-            currentTaskTitle = "限时广告加点";
+            currentTaskTitle = TaskEntryBudget.LIMITED_AD_TITLE;
             adRoundTracked = false;
             if (unlockAttempts >= 2) {
                 finish("阅读解锁未生效（已尝试 " + unlockAttempts + " 次），请手动完成后重试。");
@@ -702,17 +719,17 @@ public final class WelfareTaskRunner implements TaskRunner {
             unlockAttempts++;
             stage = 5;
             readingPhase = 0;
-            // 阅读链路本身就是 90 秒纯阅读 + 找书导航，静默窗口不能被它自己耗光。
+            // 阅读链路本身就是 120 秒阅读 + 找书导航，静默窗口不能被它自己耗光。
             lastProgressAt = host.now();
             priorBookTarget = null;
             bookScans = 0;
             readingEntryAt = host.now();
-            unlockDeadline = readingEntryAt + 170000;
-            // 阅读解锁要等页面 + 读满 90 秒，会超过本轮 300 秒的看门狗；按阅读预算顺延，
+            unlockDeadline = readingEntryAt + 200000;
+            // 阅读解锁要等页面 + 读满 120 秒，会超过本轮 300 秒的看门狗；按阅读预算顺延，
             // 否则会在读完前一刻被全局 deadline 掐断（真机实测差 1 秒）。
             deadline = Math.max(deadline, unlockDeadline + 60000);
             tap(row.button.left, row.button.top, row.button.right, row.button.bottom,
-                    "已点击「阅读1分钟」，将打开书架第一本书阅读 90 秒。", "阅读入口点击被中断。");
+                    "已点击「阅读1分钟」，将打开书架第一本书阅读 120 秒。", "阅读入口点击被中断。");
             return;
         }
         stage = 1;
@@ -1017,7 +1034,7 @@ public final class WelfareTaskRunner implements TaskRunner {
         readingPhase = 1;
         readingStartedAt = now;
         tap(book.left, book.top, book.right, book.bottom,
-                "已打开书架第一本书，开始阅读 90 秒。", "打开书籍被中断。");
+                "已打开书架第一本书，开始阅读 120 秒。", "打开书籍被中断。");
     }
 
     /** 签到页：连续两帧确认「立即签到」再点；只认这一个文案，推广按钮一概不碰。 */
@@ -1492,7 +1509,7 @@ public final class WelfareTaskRunner implements TaskRunner {
             String text = box.text.replace(" ", "");
             if (text.contains("页或第三方应用") || text.contains("广告继续计时")) detailFooter = true;
         }
-        return detailFooter || AdPromptMatcher.hasReward(boxes);
+        return detailFooter || AdPromptMatcher.hasReward(boxes) || AdPromptMatcher.hasAdIncentive(boxes);
     }
 
     /**

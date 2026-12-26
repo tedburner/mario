@@ -83,6 +83,43 @@ public class WelfareTaskLocatorTest {
         TextBlock welfare = new TextBlock("限时福利", 50, 1600, 280, 1650);
         assertNull(WelfareTaskLocator.find(Arrays.asList(welfare, action), 1000));
     }
+    /**
+     * 真机 12-17 起 App 把标题从「【限时】广告·加点！」改成「【限时惊喜】广告·加点！」，
+     * 原判据去装饰后要求整句相等导致 237 帧一帧都认不出、整行连续 10 天漏做；
+     * 按「限时 + 加点」双片段容忍 OCR 变形与插入字。
+     */
+    @Test public void matchesLimitedTimeRowByFragmentsWhenTitleGainsWordsOrLosesGlyphs() {
+        TextBlock action = new TextBlock("去完成", 800, 1605, 950, 1655);
+        for (String variant : new String[]{
+                "【限时惊喜】广告·加点！", "【限时】告·加点！", "【限时】惊畫·加加点！", "限时惊喜广告加点"}) {
+            TextBlock title = new TextBlock(variant, 50, 1600, 280, 1650);
+            WelfareTaskLocator.Row row = WelfareTaskLocator.find(Arrays.asList(title, action), 1000);
+            assertNotNull(variant, row);
+            assertEquals("限时广告加点", row.title);
+        }
+        // 区块标题「限时福利」不含「加点」，不参与匹配。
+        TextBlock welfare = new TextBlock("限时福利", 50, 1600, 280, 1650);
+        assertNull(WelfareTaskLocator.find(Arrays.asList(welfare, action), 1000));
+    }
+
+    /** 收尾闸门的正面证据：标题在屏且右侧同行带内有「已…」短标签才算已领取。 */
+    @Test public void limitedTimeClaimedNeedsTitleAndSameRowClaimLabel() {
+        TextBlock title = new TextBlock("【限时惊喜】广告·加点！", 50, 2359, 280, 2386);
+        TextBlock claimed = new TextBlock("已领取", 800, 2359, 950, 2386);
+        assertTrue(WelfareTaskLocator.limitedAdClaimed(Arrays.asList(title, claimed), 1200));
+        // 仍是可点态 / 空帧 / 标题不在屏：都不是完成证据
+        assertFalse(WelfareTaskLocator.limitedAdClaimed(Arrays.asList(
+                title, new TextBlock("去完成", 800, 2359, 950, 2386)), 1200));
+        assertFalse(WelfareTaskLocator.limitedAdClaimed(Collections.singletonList(claimed), 1200));
+        assertFalse(WelfareTaskLocator.limitedAdClaimed(Collections.emptyList(), 1200));
+        // 其他行（不同纵向位置）的「已领取」不算
+        assertFalse(WelfareTaskLocator.limitedAdClaimed(Arrays.asList(title,
+                new TextBlock("已领取", 800, 1800, 950, 1826)), 1200));
+        // 已领奖的附件标签也不把「已领取」当完成
+        assertFalse(WelfareTaskLocator.limitedAdClaimed(Arrays.asList(title,
+                new TextBlock("已领取", 1000, 2359, 1180, 2386)), 900));
+    }
+
     @Test public void supportsReadingUnlockButtonOnLimitedTimeRow() {
         // 真机日志：首个任务完成后，限时行按钮变为“阅读1分钟”（解锁下一个广告任务）。
         TextBlock title = new TextBlock("【限时】广告·加点!", 50, 2359, 280, 2386);

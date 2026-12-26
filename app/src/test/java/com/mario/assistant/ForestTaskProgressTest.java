@@ -146,6 +146,25 @@ public class ForestTaskProgressTest {
         assertEquals(0, progress.doneCount());
     }
 
+    /**
+     * 真机 12-26：「森林广场」按「去看看」做完两轮记完成（ROUNDS_DONE），随后行上变成「去践行」新任务，
+     * 台账按标题结算导致整行漏做。只有按钮换成另一种可点入口才算新阶段；同一入口不重开。
+     */
+    @Test public void doneRowWithDifferentCtaCountsAsNewTaskPhase() {
+        ForestTaskProgress progress = new ForestTaskProgress();
+        progress.markDone("森林广场", "去看看");
+        assertTrue(progress.doneWithDifferentCta("森林广场", "去践行"));
+        // 可重复任务仍挂同一个入口：不能重开，否则无限打转
+        assertFalse(progress.doneWithDifferentCta("森林广场", "去看看"));
+        // 未判完成的标题不适用
+        progress.markDone("重新加载", "去抽奖");
+        progress.clearSettled("重新加载");
+        assertFalse(progress.doneWithDifferentCta("重新加载", "去支持"));
+        // 未记录完成时按钮的旧调用（markDone(title)）保守不重开
+        progress.markDone("旧任务");
+        assertFalse(progress.doneWithDifferentCta("旧任务", "去看看"));
+    }
+
     @Test public void blankTitleIsIgnored() {
         ForestTaskProgress progress = new ForestTaskProgress();
         progress.markDone(null);

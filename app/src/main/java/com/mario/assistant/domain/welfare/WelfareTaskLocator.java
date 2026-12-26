@@ -7,8 +7,8 @@ public final class WelfareTaskLocator {
     /** 福利中心任务行，按用户指定优先级排列（限时任务在变体列表里，最优先）。 */
     public static final String[] ROW_TITLES = {"激励任务", "完成3个广告任务得奖励", "完成1个广告任务得奖励",
             "去携程签到领积分"};
-    /** 标题变体：去掉装饰字符后比对（真机截图：点数页同一里程碑行标题为“【限时】广告·加点！”）。 */
-    public static final String[] NORMALIZED_TITLES = {"限时广告加点"};
+    /** 限时行的台账键（{@link TaskEntryBudget#LIMITED_AD_TITLE} 与运行器日志都用它，保持一致）。 */
+    public static final String LIMITED_AD_ROW_TITLE = "限时广告加点";
 
     /** 福利中心页的稳定文案锚点，覆盖顶部、任务区、限时福利和底部兑换区（页面滚到任何位置都能认出）。 */
     public static final String[] WELFARE_MARKERS = {"福利中心", "完成任务得奖励", "做任务领惊喜福利", "本周收益", "积分商城",
@@ -35,13 +35,11 @@ public final class WelfareTaskLocator {
     }
     public static Row find(List<TextBlock> boxes, int width) {
         if (width <= 0) return null;
-        for (String normalized : NORMALIZED_TITLES) {
-            TextBlock titleBox = soleNormalizedTitle(boxes, normalized);
-            if (titleBox == null) continue;
+        TextBlock limitedTitle = soleLimitedAdTitle(boxes);
+        if (limitedTitle != null) {
             // 真机观察：该行的首个任务可直接“去完成”；后续任务需先点“阅读1分钟/去阅读”解锁。
-            TextBlock button = soleButton(boxes, titleBox, width, "去完成", "阅读1分钟", "去阅读");
-            if (button == null) continue;
-            return new Row(normalized, button, !"去完成".equals(button.text), false);
+            TextBlock button = soleButton(boxes, limitedTitle, width, "去完成", "阅读1分钟", "去阅读");
+            if (button != null) return new Row(LIMITED_AD_ROW_TITLE, button, !"去完成".equals(button.text), false);
         }
         for (String title : ROW_TITLES) {
             TextBlock titleBox = soleTitle(boxes, title);
@@ -290,15 +288,41 @@ public final class WelfareTaskLocator {
         }
         return found;
     }
-    private static TextBlock soleNormalizedTitle(List<TextBlock> boxes, String normalized) {
+    /**
+     * 限时行标题容忍 OCR 变形，按「限时 + 加点」双片段定位（与里程碑行「3个广 + 任务得」同纪律：
+     * 只认不会变形的词根，不认整句）。真机 12-13 前标题是「【限时】广告·加点！」（114 帧），
+     * 12-17 起 App 改成「【限时惊喜】广告·加点！」——原判据去装饰后要求整句相等，插入「惊喜」
+     * 后 237 帧一帧都认不出，整行连续 10 天漏做，收尾还报「全部任务结束」。其余变体：
+     * 「告·加点」（广字丢失）、「惊畫」「加加点」。区块标题「限时福利」不含「加点」，不会误中。
+     */
+    private static TextBlock soleLimitedAdTitle(List<TextBlock> boxes) {
         TextBlock found = null;
         for (TextBlock box : boxes) {
             if (box == null || box.text == null) continue;
-            if (!normalized.equals(stripDecoration(box.text))) continue;
+            if (!isLimitedAdStripped(stripDecoration(box.text))) continue;
             if (found != null) return null;
             found = box;
         }
         return found;
+    }
+
+    /** 限时行匹配的片段判据；{@link #describe} 用同一份，保证诊断口径与定位一致。 */
+    public static boolean isLimitedAdStripped(String stripped) {
+        return stripped != null && stripped.contains("限时") && stripped.contains("加点");
+    }
+
+    /** 限时行的「已领取」终态：标题在屏且右侧同行带内有「已…」短标签（真机为「已领取」）。 */
+    public static boolean limitedAdClaimed(List<TextBlock> boxes, int width) {
+        TextBlock title = soleLimitedAdTitle(boxes);
+        if (title == null || width <= 0) return false;
+        for (TextBlock box : boxes) {
+            if (box == null || box.text == null) continue;
+            String text = box.text.replace(" ", "");
+            if (!text.startsWith("已") || text.length() > 4 || text.contains("携程")) continue;
+            if (box.left <= title.right || box.right > width || box.top >= box.bottom) continue;
+            if (Math.min(title.bottom, box.bottom) - Math.max(title.top, box.top) > 0) return true;
+        }
+        return false;
     }
     public static String stripDecoration(String text) {
         return text.replaceAll("[【】\\[\\]·・!！!。.，,]", "");
@@ -359,8 +383,7 @@ public final class WelfareTaskLocator {
         for (TextBlock box : boxes) {
             if (box == null || box.text == null) continue;
             for (String title : ROW_TITLES) if (title.equals(box.text)) titles.append(title).append(' ');
-            String stripped = stripDecoration(box.text);
-            for (String title : NORMALIZED_TITLES) if (title.equals(stripped)) titles.append(box.text).append(' ');
+            if (isLimitedAdStripped(stripDecoration(box.text))) titles.append(box.text).append(' ');
             if ("去完成".equals(box.text) || "已领取".equals(box.text)) {
                 buttons.append(box.text).append('@').append(box.top).append(' ');
             }
