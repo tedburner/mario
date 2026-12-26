@@ -2,6 +2,8 @@ package com.mario.assistant;
 
 import com.mario.assistant.domain.forest.ForestTask;
 import com.mario.assistant.domain.forest.ForestTaskPolicy;
+import com.mario.assistant.domain.forest.ForestTaskPolicy.AfterReturn;
+import com.mario.assistant.domain.forest.ForestTaskProgress;
 
 import org.junit.Test;
 import static org.junit.Assert.*;
@@ -131,6 +133,56 @@ public class ForestTaskPolicyTest {
                 "添加小荷包能量插件", "去完成", "", INSTALLED);
         assertEquals(ForestTask.Kind.SKIP, d.kind);
         assertEquals("标题命中跳过规则", d.reason);
+    }
+
+    /**
+     * 真机 12-03～12-26：「录1条乡音,保护家乡话」22 次 0 完成（要录音）；「去百度看蚂蚁森林」5 次 0 完成
+     * 且落地页吞返回键。其余含「百度」的普通浏览行不受影响。
+     */
+    @Test public void skipsRowsThatNeverCompleteByBrowsing() {
+        assertEquals(ForestTask.Kind.SKIP, ForestTaskPolicy.decide(
+                "录1条乡音,保护家乡话", "去完成", "", INSTALLED).kind);
+        assertEquals(ForestTask.Kind.SKIP, ForestTaskPolicy.decide(
+                "去百度看蚂蚁森林", "去看看", "", INSTALLED).kind);
+        assertEquals(ForestTask.Kind.BROWSE, ForestTaskPolicy.decide(
+                "去百度地图领红包", "去看看", "", pkg -> true).kind);
+    }
+
+    /**
+     * 真机 12-26：抽奖成功后行变回「去看看」，被记成「抽奖入口后仍可点击，准备重试（第 1 次）」。
+     * 只有行上还是同一类入口才算点击没生效。
+     */
+    @Test public void entryClickCountsAsFailureOnlyWhileSameEntryRemains() {
+        // 点了领取没生效：行还是「立即领取」
+        assertTrue(ForestTaskPolicy.entryClickFailed(false, ForestTask.Kind.CLAIM));
+        assertTrue(ForestTaskPolicy.entryClickFailed(true, ForestTask.Kind.DRAW));
+        // 领取成功后变「去抽奖」、抽奖成功后变回「去看看」：都是后续动作
+        assertFalse(ForestTaskPolicy.entryClickFailed(false, ForestTask.Kind.DRAW));
+        assertFalse(ForestTaskPolicy.entryClickFailed(true, ForestTask.Kind.BROWSE));
+        assertFalse(ForestTaskPolicy.entryClickFailed(false, ForestTask.Kind.BROWSE));
+    }
+
+    /** 真机 12-26：「重新加载」「公益林」领取/抽奖都成功、行变回「去看看」，收尾却被记成「未确认完成」。 */
+    @Test public void settlesRowByWhatItShowsAfterTheClick() {
+        ForestTask.Kind BROWSE = ForestTask.Kind.BROWSE, CLAIM = ForestTask.Kind.CLAIM, DRAW = ForestTask.Kind.DRAW;
+        int max = ForestTaskProgress.MAX_BROWSE_FAILURES;
+        // 行已不可点：完成
+        assertEquals(AfterReturn.DONE, ForestTaskPolicy.afterReturn(false, false, false, null, 0));
+        // 普通浏览后行仍是「去看看」：预算内再给一次，预算用完记未确认
+        assertEquals(AfterReturn.BROWSE_RETRY, ForestTaskPolicy.afterReturn(true, false, false, BROWSE, 0));
+        assertEquals(AfterReturn.STUCK, ForestTaskPolicy.afterReturn(true, false, false, BROWSE, max));
+        // 浏览完行变「立即领取」/「去抽奖」，或领取完变「去抽奖」：后续动作
+        assertEquals(AfterReturn.NEXT_STEP, ForestTaskPolicy.afterReturn(true, false, false, CLAIM, 0));
+        assertEquals(AfterReturn.NEXT_STEP, ForestTaskPolicy.afterReturn(true, false, false, DRAW, 0));
+        assertEquals(AfterReturn.NEXT_STEP, ForestTaskPolicy.afterReturn(true, true, false, DRAW, 0));
+        // 领取/抽奖入口点了没生效
+        assertEquals(AfterReturn.ENTRY_FAILED, ForestTaskPolicy.afterReturn(true, true, false, CLAIM, 0));
+        assertEquals(AfterReturn.ENTRY_FAILED, ForestTaskPolicy.afterReturn(true, true, true, DRAW, 0));
+        // 领取/抽奖成功后行变回「去看看」：可重复任务的新一轮，不是失败；预算用完按完成收尾
+        assertEquals(AfterReturn.ROUND_AGAIN, ForestTaskPolicy.afterReturn(true, true, true, BROWSE, 0));
+        assertEquals(AfterReturn.ROUND_AGAIN, ForestTaskPolicy.afterReturn(true, true, false, BROWSE, 0));
+        assertEquals(AfterReturn.ROUNDS_DONE, ForestTaskPolicy.afterReturn(true, true, true, BROWSE, max));
+        assertEquals(AfterReturn.ROUNDS_DONE, ForestTaskPolicy.afterReturn(true, true, false, BROWSE, max));
     }
 
     /** 真机 12-02 / 12-03：玩一玩落地页的 15 秒文案常晚于首次探测，首次直接按小游戏 15 秒。 */

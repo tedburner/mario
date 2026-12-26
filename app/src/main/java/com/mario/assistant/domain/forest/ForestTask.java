@@ -42,18 +42,24 @@ public final class ForestTask {
     }
 
     /**
-     * 浏览时长：优先读取行内“浏览15s/30秒”，未知时默认 10 秒。
+     * 浏览时长：优先读取行内“浏览15s/30秒”，其次读标题里的时长（「看15s直播」），未知时默认 10 秒。
      * 默认 15s 的版本实测 22/22 全走默认、单任务 ~35s，900s deadline 只能做完 22 项；
      * 降到 10s 后首次浏览不够的任务靠第二次点击（实测 ~3s 即触发奖励）兜底。
      */
     public int browseSeconds() {
-        Matcher matcher = BROWSE_SECONDS.matcher(detail == null ? "" : detail);
-        if (!matcher.find()) return 10;
+        int seconds = secondsIn(detail, BROWSE_SECONDS);
+        if (seconds < 0) seconds = secondsIn(title, WATCH_SECONDS);
+        if (seconds < 0) return 10;
+        return Math.max(5, Math.min(60, seconds));
+    }
+
+    private static int secondsIn(String text, Pattern pattern) {
+        Matcher matcher = pattern.matcher(text == null ? "" : text);
+        if (!matcher.find()) return -1;
         try {
-            int seconds = Integer.parseInt(matcher.group(1));
-            return Math.max(5, Math.min(60, seconds));
+            return Integer.parseInt(matcher.group(1));
         } catch (NumberFormatException e) {
-            return 10;
+            return -1;
         }
     }
 
@@ -63,4 +69,11 @@ public final class ForestTask {
      */
     private static final Pattern BROWSE_SECONDS =
             Pattern.compile("浏览[\\u4e00-\\u9fa5]{0,4}\\s*(\\d+)\\s*(?:s|秒)");
+    /**
+     * 标题自带时长的行：真机 12-03 起「看15s直播」落地页 6 秒内读不到「浏览Ns」，
+     * 首次一律按默认 5 秒短停留白跑（0 完成/3 次），重试 15 秒才成（6/6）；
+     * 标题里已经写着 15s，没必要再赔一轮。
+     */
+    private static final Pattern WATCH_SECONDS =
+            Pattern.compile("(?:看|浏览)[\\u4e00-\\u9fa5]{0,4}\\s*(\\d+)\\s*(?:s|秒)");
 }

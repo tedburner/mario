@@ -9,6 +9,7 @@ import com.mario.assistant.domain.checkin.CheckinApp;
 import com.mario.assistant.domain.checkin.CheckinApps;
 import com.mario.assistant.domain.checkin.CheckinPolicy;
 import com.mario.assistant.domain.model.TextBlock;
+import com.mario.assistant.domain.model.UiNode;
 
 import org.junit.Test;
 
@@ -152,6 +153,58 @@ public class CheckinPolicyTest {
         withNull.add(null);
         withNull.add(box("已签到", 100, 100, 400, 180));
         assertTrue(CheckinPolicy.isDone(withNull));
+    }
+
+    /** 真机 12-11 RQrun：成功页被 OCR 读成繁体「簽到成功」「已簽到」，只认简体会把签成的报成未确认。 */
+    @Test public void doneMarkersTolerateTraditionalGlyphs() {
+        assertTrue(CheckinPolicy.isDone(Arrays.asList(box("簽到成功", 487, 1395, 704, 1456))));
+        assertTrue(CheckinPolicy.isDone(Arrays.asList(box("已簽到", 100, 100, 400, 180))));
+        assertTrue(CheckinPolicy.isDone(Arrays.asList(box("簽到戌功", 100, 100, 400, 180))));
+        assertFalse(CheckinPolicy.isDone(Arrays.asList(box("簽到领红包", 100, 100, 400, 180))));
+    }
+
+    /**
+     * 真机 12-14 E充站：点「立即签到」后直接弹「恭喜您获得: 3点充电服务费抵用券」，没有「签到成功」字样。
+     * 这是「点过动作之后」的完成证据，但不能单独算作「今日已签到」。
+     */
+    @Test public void rewardPopupCountsOnlyAfterTap() {
+        List<TextBlock> popup = Arrays.asList(box("恭喜您获得:", 106, 927, 647, 1024),
+                box("3点充电服务费抵用券*1张", 394, 1507, 807, 1541), box("好的", 550, 1943, 655, 1992));
+        assertFalse(CheckinPolicy.isDone(popup));
+        assertTrue(CheckinPolicy.isRewardAfterTap(popup));
+        assertFalse(CheckinPolicy.isRewardAfterTap(Arrays.asList(box("今日已签到", 100, 100, 400, 180))));
+        assertFalse(CheckinPolicy.isRewardAfterTap(null));
+    }
+
+    /**
+     * 真机 12-26 比亚迪新年主题：底栏只有图标，5 个可点区域既无 text 也无 content-desc（bounds 取自当天的树），
+     * 文字找不到时按结构兜底点最右一个（「我的」，真机点击 (1038,2491) 进入「我的」页）。
+     * 不是一排相邻的标签就不点。
+     */
+    @Test public void unlabeledTabBarFallsBackToRightmostTab() {
+        int w = 1200, h = 2670;
+        int[] xs = {52, 271, 490, 710, 929};
+        List<UiNode> tabs = new ArrayList<>();
+        for (int i = 0; i < xs.length; i++) {
+            tabs.add(new UiNode(i + 1, "", xs[i], 2391, xs[i] + 219, 2592, true, true));
+        }
+        // 同一屏带内的其他可点区域：带文字的、宽度超过标签的，都不参与
+        tabs.add(new UiNode(6, "充电服务", 52, 2379, 581, 2574, true, true));
+        tabs.add(new UiNode(7, "", 52, 2613, 581, 2670, true, true));
+        TextBlock last = CheckinPolicy.unlabeledLastTab(tabs, "我的", w, h);
+        assertEquals("我的", last.text);
+        assertEquals(929, last.left);
+        assertEquals(2391, last.top);
+        assertEquals(1148, last.right);
+        assertEquals(2592, last.bottom);
+
+        // 不足 3 个相邻标签：不点
+        assertNull(CheckinPolicy.unlabeledLastTab(tabs.subList(0, 2), "我的", w, h));
+        // 抽掉中间两个：左右两段之间断开一大截，不是同一条底栏
+        tabs.remove(3);
+        tabs.remove(2);
+        assertNull(CheckinPolicy.unlabeledLastTab(tabs, "我的", w, h));
+        assertNull(CheckinPolicy.unlabeledLastTab(null, "我的", w, h));
     }
 
     @Test public void registryOrderAndSpecs() {

@@ -10,6 +10,7 @@ import com.mario.assistant.domain.forest.ForestTask;
 import com.mario.assistant.domain.forest.ForestTaskParser;
 import com.mario.assistant.domain.forest.ForestTaskPolicy;
 import com.mario.assistant.domain.forest.ForestTaskProgress;
+import com.mario.assistant.domain.forest.LotteryPagePolicy;
 import com.mario.assistant.domain.model.Bounds;
 import com.mario.assistant.domain.model.TextBlock;
 import com.mario.assistant.domain.model.UiNode;
@@ -42,6 +43,17 @@ public final class ForestTaskRunner implements TaskRunner {
      * 第二次返回仍有 ~30% 成功率（不能省，只提速）：单次滞留少等 ~6 秒。
      */
     private static final long RETURN_BACK_RETRY_MS = 3000;
+    /**
+     * 按过返回后仍在支付宝内页（非奖励页）时，多久再按一次返回、多久转恢复。
+     * 原值 8000：真机 12-03 起 250 次首按返回都在 1.6s（p90 2.1s）内直接回到奖励页，
+     * 没有一次是在 2.1s～8s 之间自己回来的；68 次进入该分支的每一次都白等到 8s，
+     * 第二次返回后同样 1.6s 回到奖励页。取 3.5s（留出一个 1.2s tick 的余量）。
+     */
+    private static final long RETURN_PAGE_WAIT_MS = 3500;
+    /** 抽奖页上「立即抽奖」等满仍可点时最多补点几次；补点后时刻不重置，失败出口照常生效。 */
+    private static final int MAX_LOTTERY_RETAPS = 1;
+    /** 每轮 run 最多探测几次「画布弹窗挡住任务行」：弹窗点不掉时不能一直空转。 */
+    private static final int MAX_OVERLAY_PROBES = 3;
 
     private final Mode mode;
     private RunHost host;
@@ -64,6 +76,9 @@ public final class ForestTaskRunner implements TaskRunner {
     private String targetPackage;
     private boolean observeThirdParty;
     private boolean usedGesture;
+    /** 本次点击已探测过「画布弹窗挡住任务行」（见 {@link #probeRewardOverlay()}）；每轮另有总数上限。 */
+    private boolean overlayProbed;
+    private int overlayProbes;
     private boolean energyProbed;
     private boolean energyCollected;
     /** 本任务已用 OCR 读到落地页的「浏览Ns」要求；未读到时每 2 秒重试，直到读到或离开页面。 */
@@ -74,6 +89,8 @@ public final class ForestTaskRunner implements TaskRunner {
     private boolean browseRetryBoost;
     private boolean returnBacked;
     private boolean claimMode;
+    /** 本轮点的是「去抽奖」行：与领取同样计失败次数，日志措辞区分。 */
+    private boolean lastClickWasDraw;
     private int returnBacks;
     private int recoverStep;
     private boolean recoverBacked;
@@ -83,6 +100,10 @@ public final class ForestTaskRunner implements TaskRunner {
     private int recoverCloses;
     private int lotteryStep; // 0=找「立即抽奖」, 1=找「收下奖励」, 2=已收下
     private int lotteryAttempts;
+    /** 本次进入抽奖弹窗已补点「立即抽奖」的次数（见 {@link LotteryPagePolicy#RESULT_WAIT_MS}）。 */
+    private int lotteryRetaps;
+    /** 进入抽奖弹窗时的任务名，只用于 stage 3 日志（{@link #lotteryName()}）。 */
+    private String lotteryTitle;
     private int browseSeconds;
     private int tapLeft, tapTop, tapRight, tapBottom;
     private int attempts;
@@ -303,10 +324,7 @@ public final class ForestTaskRunner implements TaskRunner {
         if (dismissForestDialog(tree)) return;
         if (dismissForestBlocker(tree)) return;
         if (tree.hasText("立即抽奖") || tree.hasText("收下奖励")) {
-            stage = 3;
-            stageAt = now;
-            lotteryStep = 0;
-            lotteryAttempts = 0;
+            enterLottery(now);
             log("森林：奖励页上出现抽奖弹窗，先处理抽奖。");
             return;
         }
@@ -326,34 +344,56 @@ public final class ForestTaskRunner implements TaskRunner {
         if (taskTitle != null) {
             String title = taskTitle;
             ForestTask same = findTask(tasks, title);
-            boolean stillActionable = same != null && same.actionable();
-            if (!stillActionable) {
-                progress.markDone(title);
-                log("「" + title + "」已完成，继续下一个任务。");
-            } else if (lastClickWasClaim) {
-                // 点过领取但行还是可点：重试有限次，超限如实记为「未确认」，不再空转
-                int failures = progress.recordClaimFailure(title);
-                if (progress.canRetryClaim(title)) {
-                    log("「" + title + "」领取后仍可点击，准备重试（第 " + failures + " 次）。");
-                } else {
+            String entry = lastClickWasDraw ? "抽奖" : "领取";
+            ForestTaskPolicy.AfterReturn outcome = ForestTaskPolicy.afterReturn(
+                    same != null && same.actionable(), lastClickWasClaim, lastClickWasDraw,
+                    same == null ? null : same.kind, progress.browseFailures(title));
+            switch (outcome) {
+                case DONE:
+                    progress.markDone(title);
+                    log("「" + title + "」已完成，继续下一个任务。");
+                    break;
+                case ENTRY_FAILED:
+                    // 点过领取/抽奖入口但行上还是同一类入口：点击没生效，重试有限次，超限如实记为「未确认」，不再空转。
+                    // 抽奖入口原先不计失败（只当作浏览后的正常后续动作），节点点击失效时会无限循环到 100 次安全网
+                    // （真机 12-26 每 7.3 秒一轮），这里与领取同样计数。
+                    int failures = progress.recordClaimFailure(title);
+                    if (progress.canRetryClaim(title)) {
+                        log("「" + title + "」" + entry + "入口后仍可点击，准备重试（第 " + failures + " 次）。");
+                    } else {
+                        progress.markStuck(title);
+                        log("「" + title + "」" + entry + "入口 " + failures + " 次仍可点击，已跳过，收尾时列出。");
+                    }
+                    break;
+                case NEXT_STEP:
+                    // 浏览任务完成后行会变成「立即领取」或「去抽奖」，这一跳是正常后续动作，不算失败
+                    log("「" + title + "」已变成「" + same.cta + "」，继续执行后续动作。");
+                    break;
+                case ROUND_AGAIN:
+                    // 领取/抽奖做完后行变回「去看看」：可重复任务的新一轮，按浏览重试的加长停留再做一轮。
+                    progress.recordBrowseFailure(title);
+                    browseRetryBoost = true;
+                    log("「" + title + "」" + entry + "已完成，行变回「" + same.cta + "」（可重复任务），再做一轮。");
+                    break;
+                case BROWSE_RETRY:
+                    // 真机 11-25/12-02：默认 10 秒不够的任务（小游戏、落地页读秒 15 秒）行仍是「去看看」；
+                    // 第二次直接给 15 秒，避免再次按默认时长空转。只多给一次，防止在永不完成的行上打转。
+                    progress.recordBrowseFailure(title);
+                    browseRetryBoost = true;
+                    log("「" + title + "」浏览后仍可点击，再给一次 15 秒浏览机会。");
+                    break;
+                case ROUNDS_DONE:
+                    progress.markDone(title);
+                    log("「" + title + "」" + entry + "已完成，本轮不再重复。");
+                    break;
+                default:
                     progress.markStuck(title);
-                    log("「" + title + "」领取 " + failures + " 次仍可点击，已跳过，收尾时列出。");
-                }
-            } else if (same.kind == ForestTask.Kind.CLAIM || same.kind == ForestTask.Kind.DRAW) {
-                // 浏览任务完成后行会变成「立即领取」或「去抽奖」，这一跳是正常后续动作，不算失败
-                log("「" + title + "」已变成「" + same.cta + "」，继续执行后续动作。");
-            } else if (progress.recordBrowseFailure(title) <= ForestTaskProgress.MAX_BROWSE_FAILURES) {
-                // 真机 11-25/12-02：默认 10 秒不够的任务（小游戏、落地页读秒 15 秒）行仍是「去看看」；
-                // 第二次直接给 15 秒，避免再次按默认时长空转。只多给一次，防止在永不完成的行上打转。
-                browseRetryBoost = true;
-                log("「" + title + "」浏览后仍可点击，再给一次 15 秒浏览机会。");
-            } else {
-                progress.markStuck(title);
-                log("「" + title + "」浏览后仍可点击，未确认完成，已跳过。");
+                    log("「" + title + "」浏览后仍可点击，未确认完成，已跳过。");
             }
             taskTitle = null;
             claimMode = false;
             lastClickWasClaim = false;
+            lastClickWasDraw = false;
             treasureMode = false;
         }
         if (attempts >= MAX_ATTEMPTS) {
@@ -414,7 +454,8 @@ public final class ForestTaskRunner implements TaskRunner {
         claimMode = next.kind == ForestTask.Kind.CLAIM;
         drawMode = next.kind == ForestTask.Kind.DRAW;
         treasureMode = next.kind == ForestTask.Kind.BROWSE && next.title.contains("寻宝");
-        lastClickWasClaim = claimMode;
+        lastClickWasClaim = claimMode || drawMode;
+        lastClickWasDraw = drawMode;
         browseFloorSeconds = browseRetryBoost ? 15 : 0;
         browseRetryBoost = false;
         browseSeconds = Math.max(next.browseSeconds(), browseFloorSeconds);
@@ -426,6 +467,7 @@ public final class ForestTaskRunner implements TaskRunner {
         tapRight = next.right;
         tapBottom = next.bottom;
         usedGesture = false;
+        overlayProbed = false;
         energyProbed = false;
         energyCollected = false;
         browseProbed = false;
@@ -469,13 +511,18 @@ public final class ForestTaskRunner implements TaskRunner {
                 + " observe=" + observeThirdParty + " pkg=" + pkg + " elapsed=" + elapsed);
         if (drawMode) {
             if (elapsed < 2200) return;
+            // 「去抽奖」行同样只有节点点击，而这个奖励页上节点点击会失效（真机 12-26：「重新加载」变成「去抽奖」后
+            // 每 7.3 秒点一次、行原样不动，stage 3 看到奖励页就记「奖励已触发」，无限循环）。行原样未动时补坐标点击。
+            if (!usedGesture && rewardPage && rowUnchanged(tree, ForestTask.Kind.DRAW)) {
+                usedGesture = true;
+                tapForest(tapLeft, tapTop, tapRight, tapBottom);
+                log("森林：「" + taskTitle + "」抽奖入口点击未生效，改用坐标点击重试。");
+                return;
+            }
             if (ALIPAY.equals(pkg) || pkg.isEmpty()) {
                 drawMode = false;
                 claimMode = false;
-                stage = 3;
-                stageAt = now;
-                lotteryStep = 0;
-                lotteryAttempts = 0;
+                enterLottery(now);
                 log("森林：「" + taskTitle + "」已点开抽奖，正在识别抽奖页。");
                 return;
             }
@@ -494,11 +541,18 @@ public final class ForestTaskRunner implements TaskRunner {
         if (claimMode) {
             // 领取后可能进入抽奖页：交给 OCR 分支识别「立即抽奖→收下奖励」
             if (elapsed < 2500) return;
+            // 领取行与浏览行走的是同一种节点点击，而这个奖励页上节点点击会失效（真机 12-24：三条浏览行
+            // 全部要改坐标点击才跳转）。浏览行有坐标重试、领取行没有：点了两次都只看到「奖励已触发」
+            // ——那本来就是奖励页——行仍挂着「立即领取」，最后记成「未确认」、奖励没领到（12-03 起 19 次）。
+            // 行原样未动且没有弹窗/抽奖页时补一次坐标点击。
+            if (!usedGesture && rewardPage && rowUnchanged(tree, ForestTask.Kind.CLAIM)) {
+                usedGesture = true;
+                tapForest(tapLeft, tapTop, tapRight, tapBottom);
+                log("森林：「" + taskTitle + "」领取点击未生效，改用坐标点击重试。");
+                return;
+            }
             claimMode = false;
-            stage = 3;
-            stageAt = now;
-            lotteryStep = 0;
-            lotteryAttempts = 0;
+            enterLottery(now);
             return;
         }
         if (pkg.isEmpty()) {
@@ -535,10 +589,13 @@ public final class ForestTaskRunner implements TaskRunner {
                     log("森林：「" + taskTitle + "」无障碍点击未跳转，改用坐标点击重试。");
                     return;
                 }
-                stage = 0;
-                stageAt = now;
-                priorKey = null;
-                log("森林：「" + taskTitle + "」点击后仍停留在奖励页，已跳过。");
+                if (!overlayProbed && overlayProbes < MAX_OVERLAY_PROBES && !host.ocr().busy()) {
+                    overlayProbed = true;
+                    overlayProbes++;
+                    probeRewardOverlay();
+                    return;
+                }
+                backToRewardTasks(now, "森林：「" + taskTitle + "」点击后仍停留在奖励页，已跳过。");
                 return;
             }
             if (elapsed >= browseSeconds * 1000L + BROWSE_GRACE_MS) {
@@ -588,6 +645,43 @@ public final class ForestTaskRunner implements TaskRunner {
         if (host.ocr().busy()) return;
         browseProbeAt = now;
         probeBrowseSeconds();
+    }
+
+    /** 回到奖励页找任务（stage 0）；点击后的记录由 scanRewardPage 按行现状结算。 */
+    private void backToRewardTasks(long now, String message) {
+        stage = 0;
+        stageAt = now;
+        priorKey = null;
+        log(message);
+    }
+
+    /**
+     * 任务行两种点击都没跳转、仍停在奖励页时探测一次画布弹窗：无障碍树里只有底下的奖励页，弹窗看不见。
+     * 真机 12-26：抽奖结果层「收下奖励」留在屏上，后面每一击任务行都被它吞掉，「重新加载」「森林广场」
+     * 双双记成未确认（六周里 19 次提前判定「奖励已触发」都是这个后果）。只认弹窗独有的按钮文案——
+     * 「立即抽奖」可能是任务行自己的按钮，不在这里处理。
+     */
+    private void probeRewardOverlay() {
+        host.ocr().recognize(boxes -> {
+            if (!token.isCurrent() || stage != 1) return;
+            long at = host.now();
+            TextBlock collect = boxes == null ? null : findOcr(boxes, "收下奖励");
+            TextBlock know = boxes == null ? null : findOcr(boxes, "知道了");
+            if (collect == null && know == null) {
+                backToRewardTasks(at, "森林：「" + taskTitle + "」点击后仍停留在奖励页，已跳过。");
+                return;
+            }
+            // 点击是被弹窗挡住的，不算这一行的失败：清掉本次点击记录，处理完弹窗后重新选行。
+            // 先清再进 stage 3：这个弹窗不是本轮点开的，日志不挂任务名。
+            String label = collect != null ? collect.text : know.text;
+            taskTitle = null;
+            claimMode = false;
+            lastClickWasClaim = false;
+            lastClickWasDraw = false;
+            treasureMode = false;
+            enterLottery(at);
+            log("森林：奖励页上盖着「" + label + "」弹窗，任务行点击被它挡住，先处理弹窗。");
+        }, null);
     }
 
     /**
@@ -651,7 +745,7 @@ public final class ForestTaskRunner implements TaskRunner {
                 log("森林：已返回奖励页，继续查找下一个任务。");
                 return;
             }
-            if (elapsed > 8000 && !returnBacked) {
+            if (elapsed > RETURN_PAGE_WAIT_MS && !returnBacked) {
                 returnBacked = true;
                 if (host.env().back()) {
                     stageAt = now;
@@ -661,7 +755,7 @@ public final class ForestTaskRunner implements TaskRunner {
                 }
                 return;
             }
-            if (elapsed > 8000 && returnBacked) {
+            if (elapsed > RETURN_PAGE_WAIT_MS && returnBacked) {
                 // 返回后停在森林主页/其他内页：交给通用恢复，OCR 点「领奖励」重开奖励弹窗
                 beginRecover(now);
             }
@@ -705,8 +799,7 @@ public final class ForestTaskRunner implements TaskRunner {
             log("森林：当前停留在支付宝内部页面，正在尝试回到森林主页。");
             return;
         }
-        host.env().home();
-        boolean launched = host.env().launch(ALIPAY, false);
+        boolean launched = host.env().homeThenLaunch(ALIPAY, false);
         log("forest recover pkg=" + pkg + " launched=" + launched);
         if (launched) {
             // 打印实际滞留的包，而不是要回到的目标包（真机 11-22 08:02：卡在淘宝却报「支付宝」滞留）。
@@ -735,8 +828,9 @@ public final class ForestTaskRunner implements TaskRunner {
                 // 真机 11-19 09:10：普通唤起恢复的是支付宝小程序容器，0.9 秒后又跳回淘宝；
                 // 第二次起改为回桌面后清栈重启，直接落到支付宝首页再点「蚂蚁森林」。
                 boolean fresh = recoverRelaunch >= 2;
-                if (fresh) host.env().home();
-                if (host.env().launch(ALIPAY, fresh)) {
+                boolean launched = fresh ? host.env().homeThenLaunch(ALIPAY, true)
+                        : host.env().launch(ALIPAY, false);
+                if (launched) {
                     log(fresh
                             ? "森林：支付宝被小程序反复带回第三方，正在重启支付宝（第 " + recoverRelaunch + " 次）。"
                             : "森林：支付宝未到前台，正在再次唤起（第 " + recoverRelaunch + " 次）。");
@@ -804,9 +898,15 @@ public final class ForestTaskRunner implements TaskRunner {
                 } else if (recoverBacks >= 3 && sinceStart > 24000 && recoverRelaunch < 1) {
                     recoverRelaunch++;
                     recoverProbeAt = at;
-                    host.env().home();
-                    host.env().launch(ALIPAY, true);
+                    host.env().homeThenLaunch(ALIPAY, true);
                     recoverBacks = 0;
+                    recoverCloses = 0;
+                    // 重启后页面计时必须从头算。原先只清 recoverBacks、不重置 stageAt，sinceStart 仍 >24 秒，
+                    // 下方「返回」的条件在重启后的每一帧都立刻成立：2.3 秒内连按三次返回，把刚清栈拉起的
+                    // 支付宝（首页还在加载）又退掉，随后干等到 45 秒超时——真机 12-03 起 10 次
+                    // 「无法自动回到奖励页，请手动打开」全是这个签名（返回@7.4/12.1/19.4 重启@24.2
+                    // 返回@26.6/29.0/31.4 失败@45.7），整轮剩余任务漏做。
+                    stageAt = at;
                     log("森林：内页多次返回无效，正在重新唤起支付宝。");
                 }
             }, null);
@@ -836,7 +936,8 @@ public final class ForestTaskRunner implements TaskRunner {
 
     /**
      * 领取奖励后可能落在画布渲染的抽奖页：OCR 找「立即抽奖」，抽中后找「收下奖励」。
-     * 只有 OCR 读到奖励弹窗标记才回到找任务阶段，避免在遮挡页上误点列表。
+     * 单帧动作由 {@link LotteryPagePolicy} 决定：点过抽奖/收下之后要等够时限才认「已回奖励页」，
+     * 否则结果层还盖着就回去点任务列表，后面每一击都被它吞掉。
      */
     private void waitClaimPage(long now) {
         if (host.ocr().busy()) return;
@@ -850,27 +951,28 @@ public final class ForestTaskRunner implements TaskRunner {
                 stage = 0;
                 stageAt = now;
                 priorKey = null;
-                log("森林：「" + taskTitle + "」进入应用商店，已返回并跳过。");
+                log("森林：" + lotteryName() + "进入应用商店，已返回并跳过。");
                 return;
             }
             if (elapsed >= browseSeconds * 1000L) {
                 if (host.env().back()) {
                     beginReturn(now);
-                    log("森林：「" + taskTitle + "」已在「" + pkg + "」浏览完成，正在返回。");
+                    log("森林：" + lotteryName() + "已在「" + pkg + "」浏览完成，正在返回。");
                 } else {
                     beginRecover(now);
                 }
             }
             return;
         }
-        if (lotteryStep == 0 && lotteryAttempts >= 5 && elapsed > 12000) {
-            // 抽奖页认不出来时不能整轮停掉：记一次失败，退回奖励页继续做其他任务。
+        if (lotteryStep <= 1 && lotteryAttempts >= 5 && elapsed > 12000) {
+            // 抽奖页（或抽奖结果层）认不出来时不能整轮停掉：记一次失败，退回奖励页继续做其他任务。
+            // 弹窗不是本轮点开的时候（探测到已盖着的弹窗）taskTitle 为空，台账对空标题不计数，只做恢复。
             int fails = progress.recordClaimFailure(taskTitle);
             if (fails >= ForestTaskProgress.MAX_CLAIM_FAILURES) {
                 progress.markStuck(taskTitle);
-                log("森林：「" + taskTitle + "」抽奖页 " + fails + " 次无法识别，已跳过。");
+                log("森林：" + lotteryName() + "抽奖页 " + fails + " 次无法识别，已跳过。");
             } else {
-                log("森林：「" + taskTitle + "」抽奖页无法识别，正在返回奖励页重试。");
+                log("森林：" + lotteryName() + "抽奖页无法识别，正在返回奖励页重试。");
             }
             beginRecover(now);
             return;
@@ -879,58 +981,81 @@ public final class ForestTaskRunner implements TaskRunner {
         host.ocr().recognize(boxes -> {
             if (!token.isCurrent() || stage != 3) return;
             long at = host.now();
-            if (lotteryStep == 2) {
-                if (isForestSheetOcr(boxes)) {
+            TextBlock draw = findOcr(boxes, "立即抽奖");
+            TextBlock collect = findOcr(boxes, "收下奖励");
+            TextBlock know = findOcr(boxes, "知道了");
+            // 弹窗背后透着奖励页锚点：点过抽奖/收下之后，单看「读到奖励页」不能算弹窗已关，由策略按时限区分。
+            LotteryPagePolicy.Action action = LotteryPagePolicy.decide(lotteryStep, elapsed,
+                    draw != null, collect != null, know != null, isForestSheetOcr(boxes),
+                    lotteryRetaps < MAX_LOTTERY_RETAPS);
+            switch (action) {
+                case TAP_DRAW:
+                    if (!allow(ActionGuard.Surface.DIALOG, draw.text)) break;
+                    tapForest(draw.left, draw.top, draw.right, draw.bottom);
+                    if (lotteryStep == 0) {
+                        lotteryStep = 1;
+                        stageAt = at;
+                        lotteryAttempts = 0;
+                        log("森林：抽奖页已识别，正在点击「立即抽奖」。");
+                    } else {
+                        // 等满仍停在抽奖页：首次点击没生效。时刻不重置，12 秒失败出口照常生效。
+                        lotteryRetaps++;
+                        log("森林：「立即抽奖」点击未生效，再点一次。");
+                    }
+                    return;
+                case TAP_COLLECT:
+                    if (!allow(ActionGuard.Surface.DIALOG, collect.text)) break;
+                    tapForest(collect.left, collect.top, collect.right, collect.bottom);
+                    if (lotteryStep == 2) {
+                        // 点过「收下奖励」按钮还在屏上：没点动。时刻不重置，4 秒后仍没回去走恢复。
+                        log("森林：「收下奖励」仍在屏上，再点一次。");
+                    } else {
+                        lotteryStep = 2;
+                        stageAt = at;
+                        lotteryAttempts = 0;
+                        log("森林：抽奖结果已识别，正在收取奖励。");
+                    }
+                    return;
+                case TAP_KNOW:
+                    if (!allow(ActionGuard.Surface.DIALOG, know.text)) break;
+                    tapForest(know.left, know.top, know.right, know.bottom);
                     stage = 0;
                     stageAt = at;
                     priorKey = null;
-                    log("森林：「" + taskTitle + "」抽奖奖励已收下，继续下一个任务。");
+                    log("森林：" + lotteryName() + "奖励已触发。");
                     return;
-                }
-                if (elapsed > 4000) {
+                case BACK_TO_TASKS:
+                    stage = 0;
+                    stageAt = at;
+                    priorKey = null;
+                    log(lotteryStep == 2
+                            ? "森林：" + lotteryName() + "抽奖奖励已收下，继续下一个任务。"
+                            : "森林：" + lotteryName() + "奖励已触发。");
+                    return;
+                case RECOVER:
                     // 收下奖励后可能跳进「背包」等内部页：直接走通用恢复，先返回再重开奖励弹窗
                     beginRecover(at);
                     log("森林：已收下奖励但未回到奖励页，正在重新打开奖励页。");
-                }
-                return;
+                    return;
+                default:
+                    log("forest stage3 step=" + lotteryStep + " ocr=" + ocrSummary(boxes));
             }
-            TextBlock draw = findOcr(boxes, "立即抽奖");
-            if (draw != null && lotteryStep == 0
-                    && allow(ActionGuard.Surface.DIALOG, draw.text)) {
-                lotteryStep = 1;
-                stageAt = at;
-                lotteryAttempts = 0;
-                tapForest(draw.left, draw.top, draw.right, draw.bottom);
-                log("森林：抽奖页已识别，正在点击「立即抽奖」。");
-                return;
-            }
-            TextBlock collect = findOcr(boxes, "收下奖励");
-            if (collect != null && allow(ActionGuard.Surface.DIALOG, collect.text)) {
-                lotteryStep = 2;
-                stageAt = at;
-                lotteryAttempts = 0;
-                tapForest(collect.left, collect.top, collect.right, collect.bottom);
-                log("森林：抽奖结果已识别，正在收取奖励。");
-                return;
-            }
-            TextBlock know = findOcr(boxes, "知道了");
-            if (know != null && allow(ActionGuard.Surface.DIALOG, know.text)) {
-                tapForest(know.left, know.top, know.right, know.bottom);
-                stage = 0;
-                stageAt = at;
-                priorKey = null;
-                log("森林：「" + taskTitle + "」奖励已触发。");
-                return;
-            }
-            if (isForestSheetOcr(boxes)) {
-                stage = 0;
-                stageAt = at;
-                priorKey = null;
-                log("森林：「" + taskTitle + "」奖励已触发。");
-                return;
-            }
-            log("forest stage3 step=" + lotteryStep + " ocr=" + ocrSummary(boxes));
         }, null);
+    }
+
+    /** 进入抽奖弹窗识别（stage 3）：三个入口共用，步骤/识别次数/补点额度一律清零。 */
+    private void enterLottery(long now) {
+        stage = 3;
+        stageAt = now;
+        lotteryStep = 0;
+        lotteryAttempts = 0;
+        lotteryRetaps = 0;
+        lotteryTitle = taskTitle;
+    }
+
+    /** 抽奖弹窗日志里的任务名：弹窗不一定由本轮点击打开（探测到已盖着的弹窗时没有任务名）。 */
+    private String lotteryName() {
+        return lotteryTitle == null ? "" : "「" + lotteryTitle + "」";
     }
 
     private void tapForest(int left, int top, int right, int bottom) {
@@ -1634,6 +1759,22 @@ public final class ForestTaskRunner implements TaskRunner {
         for (ForestTask task : tasks) {
             if (task.title.equals(taskTitle) && task.left == tapLeft && task.top == tapTop) {
                 return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 领取/抽奖入口点击后行原样未动：标题、位置不变，按钮仍是同一类，且页面上没有奖励弹窗或抽奖页。
+     * 点击生效的行会变「已领取/已完成」或被弹窗/抽奖页盖住，两者都不会满足这里。
+     */
+    private boolean rowUnchanged(UiTree tree, ForestTask.Kind kind) {
+        if (tree.hasText("知道了") || tree.hasText("立即抽奖") || tree.hasText("收下奖励")) return false;
+        List<ForestTask> tasks = ForestTaskParser.parse(tree.nodes, tree.width, tree.height,
+                host.env()::isInstalled);
+        for (ForestTask task : tasks) {
+            if (task.title.equals(taskTitle) && task.left == tapLeft && task.top == tapTop) {
+                return task.kind == kind;
             }
         }
         return false;

@@ -1,5 +1,6 @@
 package com.mario.assistant.domain.forest;
 
+import com.mario.assistant.domain.model.TextBlock;
 import java.util.List;
 import java.util.regex.Pattern;
 
@@ -20,11 +21,42 @@ public final class EnergyPagePolicy {
     public static final int MAX_SELF_BUBBLES = 8;
     /** 同一位好友最多点几次「一键收」（有些好友有两批能量）。 */
     public static final int MAX_COLLECT_PER_FRIEND = 2;
+    /** 入口点空连续这么多次就收尾（不再无限重新定位）。 */
+    public static final int MAX_ENTRY_MISSES = 3;
+    /** OCR 框左移比例：框圈住的是「找能量 >」文字，热区在它左下方（真机 1200x2670 实测热区中心 935~1000, 1712）。 */
+    private static final double ENTRY_SHIFT_RATIO = 0.28;
+    /** 按右边缘锚定的热区中心：右边缘不随左侧并字而变（实测 1183~1203），1184−240=944，与窄框时的历史成功点击一致。 */
+    private static final int ENTRY_RIGHT_ANCHOR = 240;
+    /** 同一个气泡的判定容差（px）：推广气泡一天内位置固定，回到主页后仍在原处。 */
+    private static final int SAME_BUBBLE_TOLERANCE = 60;
 
     private static final Pattern BUBBLE =
             Pattern.compile("^\\d+(\\.\\d+)?\\s*(g|kg|G|KG)$");
 
     private EnergyPagePolicy() { }
+
+    /**
+     * 「找能量」入口的点击横坐标。
+     *
+     * <p>OCR 这一行的宽度是双峰的：窄框 186~234px（只有「找能量 &gt;」），宽框 283~310px（左侧并进了
+     * 相邻内容）。原实现固定「框左边 − 0.28 框宽」，窄框时点在 x≈900~946 能命中；宽框时同一公式
+     * 点到 x≈805~837，落在热区左边——真机 12-03 起 50 次点击里 38 次 x&lt;900，宽框的 27 次里 26 次
+     * 落空（12-15 连丢 8 次、12-25 连丢 19 次）。右边缘不随并字而变，按右边缘兜底。</p>
+     */
+    public static int energyEntryTapX(int left, int right) {
+        int width = right - left;
+        if (width <= 0) return left;
+        int byLeft = left - (int) (width * ENTRY_SHIFT_RATIO);
+        return Math.max(byLeft, right - ENTRY_RIGHT_ANCHOR);
+    }
+
+    /** 是否是同一个气泡：文案相同且中心点接近。 */
+    public static boolean isSameBubble(TextBlock a, TextBlock b) {
+        if (a == null || b == null || a.text == null || b.text == null) return false;
+        if (!a.text.equals(b.text)) return false;
+        return Math.abs(a.centerX() - b.centerX()) <= SAME_BUBBLE_TOLERANCE
+                && Math.abs(a.centerY() - b.centerY()) <= SAME_BUBBLE_TOLERANCE;
+    }
 
     /** 收集全部能量的入口按钮。 */
     public static boolean isCollectAll(String text) {

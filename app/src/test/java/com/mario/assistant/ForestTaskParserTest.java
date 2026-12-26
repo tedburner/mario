@@ -88,6 +88,32 @@ public class ForestTaskParserTest {
         assertEquals(10, task.browseSeconds());
     }
 
+    /**
+     * 标题自带时长：真机 12-03 起「看15s直播」落地页读不到「浏览Ns」，首次按默认 5 秒白跑
+     * （0 完成/3 次），重试 15 秒才成（6/6）。标题里的时长要先于默认值生效。
+     */
+    @Test public void readsBrowseSecondsFromTitleWhenRowHasNoTiming() {
+        ForestTask live = new ForestTask("看15s直播", "去看看", "+10g", "", 0,
+                0, 0, 0, 0, ForestTask.Kind.BROWSE, ForestTaskPolicy.ALIPAY, false, "");
+        assertEquals(15, live.browseSeconds());
+        ForestTask liveCn = new ForestTask("看15秒直播", "去看看", "+10g", "", 0,
+                0, 0, 0, 0, ForestTask.Kind.BROWSE, ForestTaskPolicy.ALIPAY, false, "");
+        assertEquals(15, liveCn.browseSeconds());
+    }
+
+    /** 行内时长仍优先于标题；标题里的数字不是「Ns/N秒」形式时不当时长用。 */
+    @Test public void rowDetailWinsOverTitleAndPlainDigitsAreNotDurations() {
+        ForestTask both = new ForestTask("看15s直播", "去看看", "+10g", "浏览30s", 0,
+                0, 0, 0, 0, ForestTask.Kind.BROWSE, ForestTaskPolicy.ALIPAY, false, "");
+        assertEquals(30, both.browseSeconds());
+        ForestTask notTiming = new ForestTask("连续7天收自己能量", "今日完成", "", "", 0,
+                0, 0, 0, 0, ForestTask.Kind.BROWSE, ForestTaskPolicy.ALIPAY, false, "");
+        assertEquals(10, notTiming.browseSeconds());
+        ForestTask pages = new ForestTask("浏览3个页面得能量", "去看看", "", "", 0,
+                0, 0, 0, 0, ForestTask.Kind.BROWSE, ForestTaskPolicy.ALIPAY, false, "");
+        assertEquals(10, pages.browseSeconds());
+    }
+
     @Test public void ignoresZeroBoundsRows() {
         List<ForestTask> tasks = ForestTaskParser.parse(rewardPage(), 1200, 2620, INSTALLED);
         for (ForestTask task : tasks) {

@@ -1,7 +1,9 @@
 package com.mario.assistant.domain.checkin;
 
 import com.mario.assistant.domain.model.TextBlock;
+import com.mario.assistant.domain.model.UiNode;
 
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -13,16 +15,30 @@ public final class CheckinPolicy {
     /** 签到动作按钮候选，按优先级排列；只认精确文案，「签到领红包」等推广不匹配。 */
     public static final String[] ACTION_LABELS = {"立即签到", "去签到", "签到"};
     /** 完成标记：出现任一即视为今日已签到（含点过入口后页面直接显示已签到的情况）。 */
-    public static final String[] DONE_MARKERS = {"已签到", "签到成功", "明日再来", "明天再来"};
+    public static final String[] DONE_MARKERS = {"已签到", "簽到成功", "已簽到",
+            "签到成功", "明日再来", "明天再来"};
     /** 「签到成功」的形近字容错：中间一个字可能被 OCR 读错（成→戌/戍）。 */
     private static final java.util.regex.Pattern SUCCESS_PATTERN =
-            java.util.regex.Pattern.compile("签到.功");
+            java.util.regex.Pattern.compile("[签簽]到.功");
+    /**
+     * 点过签到动作后弹出的奖励弹窗（真机 E充站「恭喜您获得: 3点充电服务费抵用券」）。
+     * 只在已经点过入口/按钮之后才算完成证据：它证明签到动作已被受理，但不能单独证明「今日已签到」。
+     */
+    private static final String[] REWARD_AFTER_TAP_MARKERS = {"恭喜您获得"};
     /** 收尾领奖按钮候选：与 ActionGuard.CHECKIN_DISMISS 白名单保持一致。 */
     private static final String[] WRAPUP_CLAIM_LABELS = {"打开", "领取", "领取奖励"};
     /** 收尾关闭按钮候选：与 ActionGuard.CHECKIN_DISMISS 白名单保持一致。 */
     private static final String[] WRAPUP_DISMISS_LABELS = {"好的", "我知道了", "知道了", "关闭", "收下", "开心收下"};
 
     private CheckinPolicy() { }
+
+    /** 是否是签到动作按钮的文案本身（用于判断「刚点的是签到动作，不是导航」）。 */
+    public static boolean isActionLabel(String text) {
+        if (text == null) return false;
+        String normalized = text.replace(" ", "");
+        for (String label : ACTION_LABELS) if (label.equals(normalized)) return true;
+        return false;
+    }
 
     /** 首页直接入口（如「签到福利」）：全屏唯一精确匹配。 */
     public static TextBlock findHomeEntry(List<TextBlock> boxes, String label) {
@@ -48,6 +64,46 @@ public final class CheckinPolicy {
     public static TextBlock findTab(List<TextBlock> boxes, String label, int width, int height) {
         if (width <= 0 || height <= 0 || label == null) return null;
         return uniqueExact(boxes, label, height * 88 / 100, Integer.MAX_VALUE, 0);
+    }
+
+    /**
+     * 底部标签栏没有文字时的兜底：真机 12-26 比亚迪新年主题的底栏只有图标，5 个可点区域既无 text 也无
+     * content-desc，OCR 和树都找不到「我的」（11-25/26/27、12-02、12-24、12-26 都因这个漏签）。
+     * 底边 12% 带内是一排等高、顶边对齐、彼此相邻、无文字的可点区域，且铺满大半屏宽时，最右一个即「我的」
+     * （真机点 (1038,2491) 进入「我的」页）。任何一条不满足都返回 null——不做无结构的盲点。
+     */
+    public static TextBlock unlabeledLastTab(List<UiNode> nodes, String label, int width, int height) {
+        if (nodes == null || width <= 0 || height <= 0 || label == null) return null;
+        int bandTop = height * 88 / 100;
+        List<UiNode> items = new ArrayList<>();
+        for (UiNode node : nodes) {
+            if (node == null || !node.clickable || !node.visible || !node.hasBounds()) continue;
+            if (node.text != null && !node.text.trim().isEmpty()) continue;
+            if (node.top < bandTop || node.bottom > height) continue;
+            if (node.right - node.left > width / 3 || node.bottom - node.top < 40) continue;
+            items.add(node);
+        }
+        UiNode best = null;
+        for (UiNode probe : items) {
+            // 同一排（顶边、底边都相同）的才算一条底栏
+            List<UiNode> row = new ArrayList<>();
+            for (UiNode node : items) {
+                if (node.top == probe.top && node.bottom == probe.bottom) row.add(node);
+            }
+            row.sort((a, b) -> a.left - b.left);
+            if (row.size() < 3) continue;
+            boolean contiguous = true;
+            for (int k = 1; k < row.size() && contiguous; k++) {
+                UiNode prev = row.get(k - 1), cur = row.get(k);
+                // 相邻两项之间不能有大间隙（超过一个标签宽度），否则不是同一条底栏
+                contiguous = cur.left - prev.right <= cur.right - cur.left;
+            }
+            UiNode last = row.get(row.size() - 1);
+            if (!contiguous || last.right - row.get(0).left < width * 60 / 100) continue;
+            if (best == null || last.right > best.right) best = last;
+        }
+        return best == null ? null
+                : new TextBlock(label, best.left, best.top, best.right, best.bottom);
     }
 
     /**
@@ -93,13 +149,30 @@ public final class CheckinPolicy {
     public static boolean isDone(List<TextBlock> boxes) {
         if (boxes == null) return false;
         for (TextBlock box : boxes) {
+            // 真机 OCR 会把「签到成功」误读成「签到戌功」等形近字，容忍中间单字替换。
+            if (box != null && box.text != null && SUCCESS_PATTERN.matcher(box.text.replace(" ", "")).find()) {
+                return true;
+            }
+        }
+        return containsAny(boxes, DONE_MARKERS);
+    }
+
+    /**
+     * 点过签到动作后的奖励弹窗。真机 12-14 E充站：点「立即签到」后页面直接弹「恭喜您获得…抵用券」，
+     * 日历被盖住、没有「签到成功」字样，isDone 不认，干等 45 秒后报「未找到签到按钮」——其实已经签上了。
+     */
+    public static boolean isRewardAfterTap(List<TextBlock> boxes) {
+        return containsAny(boxes, REWARD_AFTER_TAP_MARKERS);
+    }
+
+    private static boolean containsAny(List<TextBlock> boxes, String[] markers) {
+        if (boxes == null) return false;
+        for (TextBlock box : boxes) {
             if (box == null || box.text == null) continue;
             String text = box.text.replace(" ", "");
-            for (String marker : DONE_MARKERS) {
+            for (String marker : markers) {
                 if (text.contains(marker)) return true;
             }
-            // 真机 OCR 会把「签到成功」误读成「签到戌功」等形近字，容忍中间单字替换。
-            if (SUCCESS_PATTERN.matcher(text).find()) return true;
         }
         return false;
     }

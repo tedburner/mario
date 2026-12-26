@@ -50,6 +50,12 @@ public final class WelfareTaskRunner implements TaskRunner {
     /** stage 2 停在起点内的激励视频浮层上时，超时后重新点击「立即领取」的次数。 */
     private int adSheetRetries;
     private static final int MAX_AD_SHEET_RETRIES = 2;
+    /**
+     * 点了浏览入口后底部操作区还在原地多久算「点击没生效」。原值 30 秒：真机 12-03 起 32 次触发，
+     * 每次白等 30 秒；而正常情况点击后 1.8 秒（p90 也是 1.8 秒）就进入广告，重点一次后同样 1.8 秒。
+     * 12 秒足够区分「页面还在加载」和「点击被吞」。
+     */
+    private static final long AD_SHEET_STUCK_MS = 12000;
     private TextBlock priorTabTarget;
     private int emptyScans;
     private int scrollAttempts;
@@ -68,6 +74,8 @@ public final class WelfareTaskRunner implements TaskRunner {
     /** 收尾前为核对里程碑追加的扫描次数（上下来回），用尽后只能如实报告「未确认」。 */
     private int milestoneCheckScans;
     private static final int MAX_MILESTONE_CHECK_SCANS = 3;
+    /** 本轮是否在屏上见过携程行的「已领取」：它是正面证据，不随该行滚出视口而失效。 */
+    private boolean signinClaimedSeen;
     private int claimedFrames;
     private long unlockDeadline;
     private int unlockAttempts;
@@ -82,7 +90,6 @@ public final class WelfareTaskRunner implements TaskRunner {
     private static final int MAX_SIGNIN_CLAIMS = 2;
     private String currentTaskTitle;
     private boolean currentSignin;
-    private int returnedFrames;
     private int carouselFrames;
     private int carouselSwipes;
     private long carouselSwipeAt;
@@ -152,6 +159,8 @@ public final class WelfareTaskRunner implements TaskRunner {
     /** 弹窗 OCR 抖动容忍：粘连框时有时无时不立刻清零双帧计数。 */
     private int dialogMissFrames;    /** 弹窗 STOP 判定的连续帧：粘连是随机的，给 OCR 3 帧翻盘机会再停。 */
     private int dialogStopFrames;
+    /** 本帧是否真的点出去关闭了弹窗（dismissKnownDialog 返回 true 也可能只是在等）。 */
+    private boolean dialogTappedThisFrame;
     /** 本 run 启动时刻与工作量统计：finish 行带 run=Ns ads=N popups=N，复盘不用再手推时间戳。 */
     private long startedAtMs;
     private int adEntries;
@@ -387,8 +396,7 @@ public final class WelfareTaskRunner implements TaskRunner {
                     return;
                 }
                 offQidianRecoveries++;
-                host.env().home();
-                if (host.env().reopen(QIDIAN)) {
+                if (host.env().homeThenReopen(QIDIAN)) {
                     log("已离开起点（前台：" + actual + "），正在重新打开起点。");
                 } else {
                     stop("无法重新打开起点，请手动切换后重试。");
@@ -530,14 +538,19 @@ public final class WelfareTaskRunner implements TaskRunner {
                 }
                 return;
             }
-            // 广告任务：返回福利中心连续两帧即视为本轮流程结束，继续下一个任务。
-            if (WelfareTaskLocator.find(boxes, imageWidth) != null) {
-                if (++returnedFrames >= 2) {
-                    nextTask("「" + currentTaskTitle + "」已返回福利中心；");
-                }
+            // 广告任务：回到福利中心的第一帧就交给 stage 0 的双帧稳定判定（本帧目标记为前一帧）。
+            // 原先这里要连续两帧看到任务行才回 stage 0，回去后又要求连续两帧稳定才点——同一件事
+            // 确认了两遍；真机 12-03 起 198 次从「关闭奖励弹窗」到「点击下一条」中位 8.2 秒，
+            // 其中一半是这两帧。少一帧不降低门槛：点击仍需要相邻两帧看到同一个按钮。
+            // 结束页残留、试玩「领取奖励」、奖励弹窗已在上面按原顺序处理过。
+            WelfareTaskLocator.Row returned = WelfareTaskLocator.find(boxes, imageWidth);
+            if (returned != null) {
+                nextTask("「" + currentTaskTitle + "」已返回福利中心；");
+                priorReadingTarget = returned.button;
+                priorWidth = imageWidth;
+                priorHeight = imageHeight;
                 return;
             }
-            returnedFrames = 0;
             // 顺序：福利中心任务行优先（上）；其次广告详情页残留（点X/返回）；再试玩页「领取奖励」；
             // 最后才是奖励弹窗识别——每一层都只在下一层判定之前拦截自己认识的画面。
             if (handleAdDetailResidue(tree, boxes, imageWidth, imageHeight)) return;
@@ -550,7 +563,21 @@ public final class WelfareTaskRunner implements TaskRunner {
             handleCarouselPrompt(imageWidth, imageHeight);
             return;
         }
-        if (dismissKnownDialog(tree, boxes, imageWidth, imageHeight)) return;
+        if (dismissKnownDialog(tree, boxes, imageWidth, imageHeight)) {
+            // 奖励弹窗是浮层，底下的任务行在它消失后位置不变：刚点掉弹窗的这一帧若看得到任务行，
+            // 就把它记为「前一帧」，下一帧（弹窗已消失）同一个按钮即稳定可点。点击坐标仍取自下一帧，
+            // 门槛不变；省掉的是从零再数双帧的一个 4 秒 tick——真机 12-26 实测「关闭奖励弹窗 → 点击下一条」
+            // 稳定在 8 秒（11:22:53→11:23:01、11:23:33→11:23:42、11:24:14→11:24:23），全是这两帧。
+            if (dialogTappedThisFrame) {
+                WelfareTaskLocator.Row under = WelfareTaskLocator.find(boxes, imageWidth);
+                if (under != null) {
+                    priorReadingTarget = under.button;
+                    priorWidth = imageWidth;
+                    priorHeight = imageHeight;
+                }
+            }
+            return;
+        }
         WelfareTaskLocator.Row row = WelfareTaskLocator.find(boxes, imageWidth);
         // 「该行在屏上且副标题不再是再完成N次」是里程碑已领取的正面证据；看到一次就记住。
         // 反向不成立：看不见该行既可能是已完成、也可能是滚出屏幕，由下面的收尾闸门区分。
@@ -564,11 +591,17 @@ public final class WelfareTaskRunner implements TaskRunner {
             logSigninGeometry(boxes);
             boolean onWelfarePage = navigationAttempted || WelfareTaskLocator.isWelfareCenter(boxes);
             if (onWelfarePage && reverseScanForPendingMilestone(boxes, imageWidth, imageHeight, "任务行未匹配，")) return;
-            if (WelfareTaskLocator.claimedSignin(boxes, imageWidth)) {
+            boolean signinClaimedNow = WelfareTaskLocator.claimedSignin(boxes, imageWidth);
+            if (signinClaimedNow) signinClaimedSeen = true;
+            if (signinClaimedNow || (signinClaimedSeen && onWelfarePage)) {
                 // 收尾闸门（真机 2026-11-23 14:05 实测）：扫到携程行已领取时，
                 // 「完成3个广告任务得奖励」常被滚出屏幕上缘，标题/副标题/按钮三样一起消失，
                 // 旧逻辑因此 5 秒收尾并报「全部任务完成」，而那一行实际还挂着「再完成3次可得」。
                 // 没有正面证据就先来回扫一遍，扫不出来才收尾，且文案如实标注未确认。
+                //
+                // 「已领取」看到一次就记住（真机 12-17/12-19）：该行在页面顶部，第一、二次回扫就把它
+                // 滑出视口，此后 claimedSignin 恒为 false，第三次的收尾闸门再也无法触发，只剩
+                // emptyScans 在页底反复上滑直到 deadline，以「已超时停止」收场——活其实都干完了。
                 if (!milestoneChecked && milestoneCheckScans < MAX_MILESTONE_CHECK_SCANS) {
                     milestoneCheckSweep(boxes, imageWidth, imageHeight,
                             "收尾前核对「完成3个广告任务得奖励」：");
@@ -721,7 +754,6 @@ public final class WelfareTaskRunner implements TaskRunner {
         signinIdleFrames = 0;
         signinClaimTaps = 0;
         signinClaimFrames = 0;
-        returnedFrames = 0;
         adSheetFrames = 0;
         adSheetRetries = 0;
         unlockAttempts = 0;
@@ -796,8 +828,7 @@ public final class WelfareTaskRunner implements TaskRunner {
                         return;
                     }
                     freshRestarts++;
-                    host.env().home();
-                    if (host.env().launch(QIDIAN, true)) {
+                    if (host.env().homeThenLaunch(QIDIAN, true)) {
                         tabBacks = 0;
                         navigationAttempted = false;
                         emptyScans = 0;
@@ -1085,7 +1116,8 @@ public final class WelfareTaskRunner implements TaskRunner {
         }
         TextBlock retry = AdPromptMatcher.findDetails(boxes, imageWidth, imageHeight);
         if (retry == null) {
-            stop("广告页停留超过 30 秒且未找到可点击入口，请手动检查该广告。");
+            stop("广告页停留超过 " + AD_SHEET_STUCK_MS / 1000
+                    + " 秒且未找到可点击入口，请手动检查该广告。");
             return;
         }
         if (!allow(ActionGuard.Surface.AD_PROMPT, retry.text)) {
@@ -1093,8 +1125,8 @@ public final class WelfareTaskRunner implements TaskRunner {
             return;
         }
         adSheetRetries++;
-        adTransitionDeadline = host.now() + 30000;
-        log("广告页停留超过 30 秒未跳转，正在重新点击「" + retry.text
+        adTransitionDeadline = host.now() + AD_SHEET_STUCK_MS;
+        log("广告页停留超过 " + AD_SHEET_STUCK_MS / 1000 + " 秒未跳转，正在重新点击「" + retry.text
                 + "」（第 " + adSheetRetries + " 次重试）。");
         tap(retry.left, retry.top, retry.right, retry.bottom,
                 "已重新点击广告入口，继续等待。", "广告入口重试点击被中断。");
@@ -1162,7 +1194,7 @@ public final class WelfareTaskRunner implements TaskRunner {
         stage = 2;
         adSheetFrames = 0;
         adSheetRetries = 0;
-        adTransitionDeadline = host.now() + 30000;
+        adTransitionDeadline = host.now() + AD_SHEET_STUCK_MS;
         tap(target.left, target.top, target.right, target.bottom,
                 "已点击浏览入口，等待进入广告详情页。", "广告详情点击被中断。");
     }
@@ -1199,6 +1231,7 @@ public final class WelfareTaskRunner implements TaskRunner {
      * 「找到→拒绝→不点击」空转到 300 秒超时；三者都不成立时立刻停止，不再空转。
      */
     private boolean dismissKnownDialog(UiTree tree, List<TextBlock> boxes, int imageWidth, int imageHeight) {
+        dialogTappedThisFrame = false;
         TextBlock target = AdCarouselPolicy.findDismissButton(boxes);
         AccessibilityNodeInfo node = null;
         if (target != null && tree != null) {
@@ -1267,6 +1300,7 @@ public final class WelfareTaskRunner implements TaskRunner {
                 return true;
             }
             dialogTapAt = now;
+            dialogTappedThisFrame = true;
             Rect rect = new Rect();
             node.getBoundsInScreen(rect);
             if (node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
@@ -1287,6 +1321,7 @@ public final class WelfareTaskRunner implements TaskRunner {
                 return true;
             }
             dialogTapAt = now;
+            dialogTappedThisFrame = true;
             int centerX = (target.left + target.right) / 2;
             int centerY = (target.top + target.bottom) / 2;
             popupCloses++;
@@ -1302,6 +1337,7 @@ public final class WelfareTaskRunner implements TaskRunner {
                 return true;
             }
             dialogTapAt = now;
+            dialogTappedThisFrame = true;
             popupCloses++;
             int centerX = imageWidth / 2;
             int centerY = (target.top + target.bottom) / 2;
@@ -1315,6 +1351,7 @@ public final class WelfareTaskRunner implements TaskRunner {
             return true;
         }
         dialogTapAt = now;
+        dialogTappedThisFrame = true;
         popupCloses++;
         tap(target.left, target.top, target.right, target.bottom,
                 "已关闭奖励弹窗。", "关闭奖励弹窗被中断。");
@@ -1364,8 +1401,7 @@ public final class WelfareTaskRunner implements TaskRunner {
             }
             freshRestarts++;
             detailResidueActions = 0;
-            host.env().home();
-            if (host.env().launch(QIDIAN, true)) {
+            if (host.env().homeThenLaunch(QIDIAN, true)) {
                 navigationAttempted = false;
                 emptyScans = 0;
                 scrollAttempts = 0;
@@ -1374,7 +1410,6 @@ public final class WelfareTaskRunner implements TaskRunner {
                 // 直到超时报「未能确认返回后的奖励」。奖励结束页已证明奖励已发放，
                 // 直接回导航阶段重新进福利中心接着做剩余任务。
                 stage = 0;
-                returnedFrames = 0;
                 log("广告页无法关闭，已清栈重启起点（第 " + freshRestarts + " 次），重新导航福利中心。");
             } else {
                 stop("无法重新打开起点，请手动切换后重试。");

@@ -9,6 +9,7 @@ import com.mario.assistant.domain.checkin.CheckinApp;
 import com.mario.assistant.domain.checkin.CheckinApps;
 import com.mario.assistant.domain.checkin.CheckinPolicy;
 import com.mario.assistant.domain.model.Bounds;
+import com.mario.assistant.infrastructure.a11y.UiTree;
 import com.mario.assistant.domain.model.TextBlock;
 import com.mario.assistant.domain.safety.ActionGuard;
 import com.mario.assistant.domain.welfare.VisualTargetGuard;
@@ -36,6 +37,8 @@ public final class DailyCheckinRunner implements TaskRunner {
     /** E充站类弹窗观察窗：这段时间内首页没有签到按钮就改走标签路径。 */
     private static final long POPUP_WAIT_MS = 8000;
     private static final long TAB_SETTLE_MS = 1500;
+    /** 标签文字连续这么久读不到，才按底栏结构兜底（先给 OCR 足够的帧，正常带文字的底栏不受影响）。 */
+    private static final long TAB_LABEL_WAIT_MS = 4000;
     /** 每次点击后等页面响应，避免把上一个页面的按钮再点一次。 */
     private static final long TAP_SETTLE_MS = 4000;
     private static final int MAX_ACTION_TAPS = 2;
@@ -43,6 +46,12 @@ public final class DailyCheckinRunner implements TaskRunner {
     private static final int MAX_DISMISS_TAPS = 3;
     /** 收尾子阶段总预算：领奖+关弹窗超时也照常切下一个 APP，不拖垮整轮。 */
     private static final long WRAPUP_TIMEOUT_MS = 12000;
+    /**
+     * 收尾里点完一个弹窗按钮后等多久再看下一帧。原值沿用 TAP_SETTLE_MS=4000：加上两帧「干净」确认，
+     * 刚好撞上 12 秒的收尾超时——真机 12-03 起 37 次收尾里 17 次以「收尾弹窗未清完」收场，
+     * 而弹窗其实点完 2 秒就没了（12-24 RQrun：08:05:12 点「我知道了」，:14 起页面已干净，:20 报未清完）。
+     */
+    private static final long WRAPUP_TAP_SETTLE_MS = 1800;
     private static final int MAX_WRAPUP_CLAIMS = 2;
     private static final int MAX_WRAPUP_DISMISSALS = 4;
     /**
@@ -74,6 +83,8 @@ public final class DailyCheckinRunner implements TaskRunner {
     private int actionTaps;
     private int phase;     // 0=等前台 1=找入口 2=签到页动作/确认（收尾用独立 wrapup 标记）
     private int entryStep; // 0=首页入口/弹窗 1=底部标签 2=标签页入口
+    /** 进入「找标签」步骤的时刻：标签文字读不到时据此决定何时按底栏结构兜底。 */
+    private long entryTabAt;
     private TextBlock priorTarget;
     private int priorWidth, priorHeight;
     /** 签到页内已点掉的遮挡弹窗次数。 */
@@ -91,6 +102,8 @@ public final class DailyCheckinRunner implements TaskRunner {
     private long entryScrollAt;
     /** 打开应用超时后已重试次数。 */
     private int launchRetries;
+    /** 本次已点过签到动作本身（弹窗「立即签到」或签到页按钮）：其后的奖励弹窗才算完成证据。 */
+    private boolean signActionTapped;
 
     @Override public String id() { return "checkin"; }
 
@@ -185,6 +198,7 @@ public final class DailyCheckinRunner implements TaskRunner {
             actionTaps = 0;
             dismissTaps = 0;
             lastTapAt = 0;
+            signActionTapped = false;
             priorTarget = null;
             entryScrolls = 0;
             entryScrollAt = 0;
@@ -236,7 +250,9 @@ public final class DailyCheckinRunner implements TaskRunner {
             handleWrapup(boxes, width, height, capturedAt);
             return;
         }
-        if (CheckinPolicy.isDone(boxes)) {
+        if (CheckinPolicy.isDone(boxes)
+                // 点过签到动作后直接弹奖励（真机 12-14 E充站「恭喜您获得…抵用券」）：动作已被受理，等同签成。
+                || (phase == 2 && signActionTapped && CheckinPolicy.isRewardAfterTap(boxes))) {
             doneCount++;
             String status = lastTapAt > 0 ? "签到完成" : "今日已签到";
             results.add(app.name + "：" + status);
@@ -265,6 +281,7 @@ public final class DailyCheckinRunner implements TaskRunner {
                 boolean popupWindowOver = !app.popupFirst || now - phaseAt >= POPUP_WAIT_MS;
                 if (app.tab != null && popupWindowOver) {
                     entryStep = 1;
+                    entryTabAt = now;
                     log("每日签到：「" + app.name + "」前往「" + app.tab + "」标签找签到入口。");
                     return;
                 }
@@ -283,6 +300,16 @@ public final class DailyCheckinRunner implements TaskRunner {
         } else if (entryStep == 1) {
             target = CheckinPolicy.findTab(boxes, app.tab, width, height);
             surface = ActionGuard.Surface.NAVIGATION;
+            if (target == null && now - entryTabAt >= TAB_LABEL_WAIT_MS) {
+                // 文字连续几帧都找不到：底栏可能只有图标（比亚迪新年主题），按底栏结构兜底点最右一个标签。
+                UiTree tree = host.trees().capture();
+                if (tree != null && tree.width == width && tree.height == height) {
+                    target = CheckinPolicy.unlabeledLastTab(tree.nodes, app.tab, tree.width, tree.height);
+                    if (target != null) {
+                        log("每日签到：「" + app.name + "」底栏没有「" + app.tab + "」文字，按结构点最右一个标签。");
+                    }
+                }
+            }
             if (target == null) {
                 priorTarget = null;
                 return;
@@ -320,6 +347,8 @@ public final class DailyCheckinRunner implements TaskRunner {
             phaseAt = now;
             actionTaps = 0;
             appDeadline = now + SIGN_PAGE_TIMEOUT_MS;
+            // 弹窗里的「立即签到」点下去就是签到动作；首页入口/标签页入口只是导航。
+            signActionTapped = entryStep == 0 && app.popupFirst && CheckinPolicy.isActionLabel(target.text);
             tap(target, "每日签到：已点击「" + app.name + "」入口「" + target.text + "」，等待签到页。",
                     "签到入口点击被中断");
         }
@@ -333,13 +362,15 @@ public final class DailyCheckinRunner implements TaskRunner {
                 ? CheckinPolicy.findTodaySign(boxes, width, height)
                 : CheckinPolicy.findAction(boxes);
         if (button == null) {
-            priorTarget = null;
             // 活动弹窗盖住签到页（真机 2026-11-13 E充站「每日签到赢好礼/好的」盖住日历 46 秒
             // 后超时跳过）：点掉通用关闭按钮再找主按钮，否则只能干等到超时。
             TextBlock dismiss = CheckinPolicy.findWrapupDismiss(boxes);
             if (dismiss == null || dismissTaps >= MAX_DISMISS_TAPS) {
+                priorTarget = null;
                 return; // 等完成标记出现，或超时如实报未确认
             }
+            // 注意不能在 stable() 之前清 priorTarget：原先这里每帧先置空再比对，关闭按钮永远凑不齐
+            // 双帧，「关闭遮挡弹窗」六周日志里一次都没点出去过（12-14 E充站奖励弹窗盖住日历即此）。
             if (now - lastTapAt < TAP_SETTLE_MS) return;
             if (!stable(dismiss, width, height, capturedAt)) {
                 priorTarget = dismiss;
@@ -374,6 +405,7 @@ public final class DailyCheckinRunner implements TaskRunner {
             return;
         }
         actionTaps++;
+        signActionTapped = true;
         lastTapAt = now;
         tap(button, "每日签到：已点击「" + app.name + "」「" + button.text + "」。",
                 "「" + button.text + "」点击被中断");
@@ -401,7 +433,7 @@ public final class DailyCheckinRunner implements TaskRunner {
             nextApp(now);
             return;
         }
-        if (now - lastTapAt < TAP_SETTLE_MS) return;
+        if (now - lastTapAt < WRAPUP_TAP_SETTLE_MS) return;
         TextBlock claim = CheckinPolicy.findWrapupClaim(boxes);
         if (claim != null && wrapupClaims < MAX_WRAPUP_CLAIMS) {
             if (!stable(claim, width, height, capturedAt)) {

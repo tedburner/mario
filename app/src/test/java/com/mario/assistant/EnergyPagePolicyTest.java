@@ -1,6 +1,7 @@
 package com.mario.assistant;
 
 import com.mario.assistant.domain.forest.EnergyPagePolicy;
+import com.mario.assistant.domain.model.TextBlock;
 
 import org.junit.Test;
 import java.util.Arrays;
@@ -18,6 +19,38 @@ public class EnergyPagePolicyTest {
         assertTrue(EnergyPagePolicy.isCollectAll(" 一键收 "));
         assertFalse(EnergyPagePolicy.isCollectAll("用道具"));
         assertFalse(EnergyPagePolicy.isCollectAll(null));
+    }
+
+    /**
+     * 「找能量」入口点击横坐标，框坐标取自真机日志（12-03～12-25）。
+     * 窄框（只有「找能量 >」）沿用原公式即可命中；宽框（左侧并进相邻内容）必须按右边缘兜底，
+     * 否则按框宽比例左移会点到 x≈805~837，落在热区（935~1000）左边。
+     */
+    @Test public void entryTapStaysInHeatZoneForNarrowAndWideOcrBoxes() {
+        // 窄框：历史上成功的点击
+        assertEquals(944, EnergyPagePolicy.energyEntryTapX(996, 1184)); // 旧公式 944
+        assertEquals(943, EnergyPagePolicy.energyEntryTapX(975, 1183)); // 旧公式 917
+        assertEquals(946, EnergyPagePolicy.energyEntryTapX(998, 1184)); // 旧公式 946
+        // 宽框：旧公式分别点 808 / 805 / 834 / 836，真机全部落空
+        assertEquals(961, EnergyPagePolicy.energyEntryTapX(894, 1201));
+        assertEquals(961, EnergyPagePolicy.energyEntryTapX(891, 1201));
+        assertEquals(960, EnergyPagePolicy.energyEntryTapX(914, 1200));
+        assertEquals(960, EnergyPagePolicy.energyEntryTapX(915, 1200));
+        for (int[] box : new int[][] {{996, 1184}, {975, 1183}, {894, 1201}, {915, 1200}, {931, 1185}}) {
+            int x = EnergyPagePolicy.energyEntryTapX(box[0], box[1]);
+            assertTrue("x=" + x, x >= 935 && x <= 1000);
+        }
+        assertEquals(1000, EnergyPagePolicy.energyEntryTapX(1000, 1000));
+    }
+
+    /** 推广气泡拉黑：同文案且位置接近才算同一个；换了个位置的真能量气泡不受影响。 */
+    @Test public void sameBubbleMatchesOnTextAndPosition() {
+        TextBlock promo = new TextBlock("3g", 300, 900, 360, 950);
+        assertTrue(EnergyPagePolicy.isSameBubble(promo, new TextBlock("3g", 305, 903, 362, 952)));
+        assertFalse(EnergyPagePolicy.isSameBubble(promo, new TextBlock("18g", 300, 900, 360, 950)));
+        assertFalse(EnergyPagePolicy.isSameBubble(promo, new TextBlock("3g", 700, 1500, 760, 1550)));
+        assertFalse(EnergyPagePolicy.isSameBubble(promo, null));
+        assertFalse(EnergyPagePolicy.isSameBubble(null, promo));
     }
 
     @Test public void bubbleMustBePlainNumberInGrams() {

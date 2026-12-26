@@ -14,13 +14,14 @@ import android.os.HandlerThread;
 import android.os.Process;
 
 /**
- * 仅限 adb（shell uid=2000）触发的调试手势桥：tap / swipe / back / arm / recover。
+ * 仅限 adb（shell uid=2000）触发的调试手势桥：tap / swipe / back / arm / checkin / recover。
  * 本机调试通道；广播回调中校验调用方 uid，普通应用无法触发。
  * 用法：adb shell am broadcast -a com.mario.assistant.GESTURE
  *   --es type tap --ei x 600 --ei y 1200
  *   --es type swipe --ei x1 600 --ei y1 1800 --ei x2 600 --ei y2 900 --ei dur 350
  *   --es type back
- *   --es type arm | recover | collect | treasure
+ *   --es type arm | checkin | recover | collect | treasure
+ *     （arm = 单独跑森林任务，checkin = 单独跑每日签到）
  */
 public final class GestureBridge extends BroadcastReceiver {
     private static final String TAG = "MarioGesture";
@@ -77,6 +78,11 @@ public final class GestureBridge extends BroadcastReceiver {
             if ("arm".equals(type)) {
                 service.arm();
                 Diag.i(TAG, "arm");
+                return;
+            }
+            if ("checkin".equals(type)) {
+                service.armCheckin();
+                Diag.i(TAG, "checkin");
                 return;
             }
             if ("recover".equals(type)) {

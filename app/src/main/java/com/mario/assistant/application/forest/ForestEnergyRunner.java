@@ -59,6 +59,13 @@ public final class ForestEnergyRunner implements TaskRunner {
     private int lostFriendPage;
     private int friendPageMisses;
     private int rewardCloseTries;
+    /** 最近点过的自己树上的气泡：点完页面跳走时据此把该气泡拉黑。 */
+    private TextBlock lastBubble;
+    private long lastBubbleTapAt;
+    /** 点开就跳离森林主页的气泡（推广气泡），本轮不再点。 */
+    private final List<TextBlock> strayBubbles = new ArrayList<>();
+    /** 是否真正进过好友能量页：没进过就收尾时文案要如实写，不能报「收取完成」。 */
+    private boolean friendPageReached;
 
     @Override public String id() { return "forest-energy"; }
 
@@ -106,8 +113,7 @@ public final class ForestEnergyRunner implements TaskRunner {
         if (!ALIPAY.equals(pkg)) {
             if (now - stageAt < 4000) return;
             stageAt = now;
-            host.env().home();
-            if (!host.env().launch(ALIPAY, false)) stop("森林能量：无法打开支付宝，请手动进入蚂蚁森林。");
+            if (!host.env().homeThenLaunch(ALIPAY, false)) stop("森林能量：无法打开支付宝，请手动进入蚂蚁森林。");
             else log("森林能量：已唤起支付宝（当前前台 " + pkg + "）。");
             return;
         }
@@ -147,9 +153,17 @@ public final class ForestEnergyRunner implements TaskRunner {
         lastActionAt = now;
         host.ocr().recognize(boxes -> {
             if (!token.isCurrent() || stage != 1) return;
+            long at = host.now();
             List<String> texts = texts(boxes);
             if (!EnergyPagePolicy.isForestHome(texts)) {
-                // 真机踩到：部分「立得5g」推广气泡点开会跳到购物页；离开主页就先退回再定位
+                // 真机踩到：部分「立得5g」推广气泡点开会跳到购物页；离开主页就先退回再定位。
+                // 真机 12-18：「3g」推广气泡退回后还在原处，被原样再点一次，第三次直接整轮停掉，
+                // 旁边的真能量「18g」没收到。点开就跳走的气泡记下来，本轮不再点它。
+                if (lastBubble != null && !isStrayBubble(lastBubble) && at - lastBubbleTapAt < 5000) {
+                    strayBubbles.add(lastBubble);
+                    log("森林能量：「" + lastBubble.text + "」气泡点开会跳离主页，本轮不再点它。");
+                }
+                lastBubble = null;
                 if (strayPages < 2) {
                     strayPages++;
                     host.env().back();
@@ -165,6 +179,8 @@ public final class ForestEnergyRunner implements TaskRunner {
             if (bubble != null && bubblesTapped < EnergyPagePolicy.MAX_SELF_BUBBLES) {
                 bubblesTapped++;
                 selfEmptyRounds = 0;
+                lastBubble = bubble;
+                lastBubbleTapAt = at;
                 tap(bubble);
                 log("森林能量：已收取自己/边上能量「" + bubble.text + "」。");
                 return;
@@ -192,11 +208,10 @@ public final class ForestEnergyRunner implements TaskRunner {
             }
             TextBlock entry = rightmost(boxes, "找能量");
             if (entry != null && allow(ActionGuard.Surface.NAVIGATION, entry.text)) {
-                // OCR 框圈住的是「找能量 >」这串文字，比按钮热区偏右下约 1/4 框宽；
-                // 真机（1200x2670）实测热区中心在 (935~1000, 1712)，即框左移 0.28 框宽、上移 0.2 框高。
-                int w = entry.right - entry.left;
+                // OCR 框圈住的是「找能量 >」这串文字，热区在它左下方；框左侧会并入相邻内容而变宽，
+                // 不能按框宽比例左移（真机 12-25 宽框连点 19 次全部落空），坐标计算交给 EnergyPagePolicy。
                 int h = entry.bottom - entry.top;
-                int x = entry.left - (int) (w * 0.28);
+                int x = EnergyPagePolicy.energyEntryTapX(entry.left, entry.right);
                 int y = entry.top - (int) (h * 0.2);
                 log("森林能量：「找能量」框 (" + entry.left + "," + entry.top + ")-("
                         + entry.right + "," + entry.bottom + ")，点击 (" + x + "," + y + ")");
@@ -207,7 +222,8 @@ public final class ForestEnergyRunner implements TaskRunner {
                 tapsOnFriend = 0;
                 collectMisses = 0;
                 friendPageMisses = 0;
-                lostFriendPage = 0;
+                // lostFriendPage 不能在这里清零：它是「点了几次都没进好友页」的计数，
+                // 原先每点一次就归零，点空时永远停在「第 1 次」，12-25 就这样循环了 19 次直到手动停止。
                 log("森林能量：已点击「找能量」，开始逐个好友收取。");
                 return;
             }
@@ -236,6 +252,7 @@ public final class ForestEnergyRunner implements TaskRunner {
                 tapsOnFriend++;
                 collectTaps++;
                 emptyFriends = 0;
+                friendPageReached = true;
                 tap(collect);
                 log("森林能量：第 " + (visitedFriends + 1) + " 位好友，已点击「一键收」（第 "
                         + tapsOnFriend + " 次）。");
@@ -264,7 +281,7 @@ public final class ForestEnergyRunner implements TaskRunner {
                     log("森林能量：奖励弹窗持续遮挡，回主页重新进入。");
                     return;
                 }
-                if (lostFriendPage < 3) {
+                if (lostFriendPage < EnergyPagePolicy.MAX_ENTRY_MISSES) {
                     lostFriendPage++;
                     friendPageMisses = 0;
                     stage = 2;
@@ -275,11 +292,12 @@ public final class ForestEnergyRunner implements TaskRunner {
                 }
                 stage = 4;
                 stageAt = host.now();
-                log("森林能量：多次离开好友能量页，准备收尾。");
+                log("森林能量：多次点击「找能量」都没进入好友页，准备收尾。");
                 return;
             }
             friendPageMisses = 0;
             lostFriendPage = 0;
+            friendPageReached = true;
             // 走到这里说明这一位没有「一键收」可点；先给画布渲染留几帧，避免把加载中当成空
             if (++collectMisses < EMPTY_GRACE_FRAMES) return;
             collectMisses = 0;
@@ -316,6 +334,11 @@ public final class ForestEnergyRunner implements TaskRunner {
     private void wrapUp(long now) {
         if (now - stageAt < 1200) return;
         stageAt = now;
+        if (!friendPageReached) {
+            // 没进过好友页不能报「收取完成」：如实说明入口没点开，用户才知道要手动去看。
+            stop("森林能量：多次点击「找能量」都没进入好友页，已收尾；自收气泡 " + bubblesTapped + " 个。");
+            return;
+        }
         host.env().back();
         stop("森林能量：收取完成。共点「一键收」" + collectTaps + " 次，走完 " + visitedFriends
                 + " 位好友，自收气泡 " + bubblesTapped + " 个。");
@@ -331,9 +354,17 @@ public final class ForestEnergyRunner implements TaskRunner {
             int cx = (box.left + box.right) / 2;
             int cy = (box.top + box.bottom) / 2;
             if (!EnergyPagePolicy.isBubbleInTreeBand(cx, cy, width, height)) continue;
+            if (isStrayBubble(box)) continue; // 点开就跳走的推广气泡，本轮不再碰
             return box;
         }
         return null;
+    }
+
+    private boolean isStrayBubble(TextBlock bubble) {
+        for (TextBlock stray : strayBubbles) {
+            if (EnergyPagePolicy.isSameBubble(stray, bubble)) return true;
+        }
+        return false;
     }
 
     private TextBlock findCollectAll(List<TextBlock> boxes) {

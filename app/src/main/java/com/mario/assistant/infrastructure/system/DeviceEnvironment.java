@@ -6,18 +6,28 @@ import android.accessibilityservice.AccessibilityService;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.util.DisplayMetrics;
+import android.os.Handler;
 import android.view.accessibility.AccessibilityEvent;
 
 /** 设备环境：前台包名、已安装应用、启动应用、屏幕尺寸、系统返回/主页。 */
 public final class DeviceEnvironment {
     public static final String ALIPAY = "com.eg.android.AlipayGphone";
     public static final String QIDIAN = "com.qidian.QDReader";
+    /**
+     * 回桌面后隔多久再拉起目标应用。实测（小米 15 / HyperOS）：startActivity 紧跟在
+     * GLOBAL_ACTION_HOME 之后发出会被系统静默丢弃——真机 12-03 起森林恢复 81 次「已唤起」里
+     * 21 次支付宝没到前台，只能等 8 秒后的兜底再唤起一次；起点恢复同样在桌面停留 12 秒，
+     * 而桌面稳定后的第二次唤起 0.35 秒就到前台。留出桌面动画时间再启动。
+     */
+    public static final long HOME_LAUNCH_DELAY_MS = 1500;
 
     private final AccessibilityService service;
+    private final Handler handler;
     private volatile String foregroundPkg;
 
-    public DeviceEnvironment(AccessibilityService service) {
+    public DeviceEnvironment(AccessibilityService service, Handler handler) {
         this.service = service;
+        this.handler = handler;
     }
 
     public void onWindowEvent(AccessibilityEvent event) {
@@ -78,6 +88,42 @@ public final class DeviceEnvironment {
         } catch (RuntimeException e) {
             return false;
         }
+    }
+
+    /** 回桌面，桌面动画结束后再按 {@link #launch} 的语义拉起应用；见 {@link #HOME_LAUNCH_DELAY_MS}。 */
+    public boolean homeThenLaunch(String pkg, boolean fresh) {
+        Intent intent = service.getPackageManager().getLaunchIntentForPackage(pkg);
+        if (intent == null) return false;
+        int flags = Intent.FLAG_ACTIVITY_NEW_TASK;
+        flags |= fresh ? Intent.FLAG_ACTIVITY_CLEAR_TASK : Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED;
+        intent.addFlags(flags);
+        return homeThenStart(intent, pkg);
+    }
+
+    /** 回桌面，桌面动画结束后再按 {@link #reopen} 的语义唤起已有任务栈。 */
+    public boolean homeThenReopen(String pkg) {
+        Intent intent = service.getPackageManager().getLaunchIntentForPackage(pkg);
+        if (intent == null) return false;
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        return homeThenStart(intent, pkg);
+    }
+
+    /**
+     * 返回值只表示「有启动入口、已回桌面、已安排启动」；应用是否真到前台由调用方按前台包名确认，
+     * 延迟启动失败时原有的「未到前台则再唤起」兜底照常生效。
+     */
+    private boolean homeThenStart(Intent intent, String pkg) {
+        // 与原调用点一致：Home 的返回值不作为失败条件（它为 false 时旧代码也照样拉起）。
+        home();
+        handler.postDelayed(() -> {
+            try {
+                service.startActivity(intent);
+            } catch (RuntimeException e) {
+                Diag.i("MarioAdDiag", "home-then-launch failed pkg=" + pkg + ": " + e.getMessage());
+            }
+        }, HOME_LAUNCH_DELAY_MS);
+        Diag.i("MarioAdDiag", "home-then-launch pkg=" + pkg + " in " + HOME_LAUNCH_DELAY_MS + "ms");
+        return true;
     }
 
     public boolean canDrawOverlays() {

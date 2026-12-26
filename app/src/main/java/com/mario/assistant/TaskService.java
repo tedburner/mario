@@ -54,7 +54,7 @@ public final class TaskService extends AccessibilityService implements RunHost {
             scanHandler = new Handler(scanThread.getLooper());
         }
         instance = this;
-        env = new DeviceEnvironment(this);
+        env = new DeviceEnvironment(this, scanHandler);
         notifier = new StatusNotifier(this);
         runLog = new RunLog(this, notifier, () -> foregroundActive);
         trees = new UiTreeSource(this);
