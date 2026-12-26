@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<!-- ==================================================================
+     维护型图 · 三层结构（kami 调色板）
+     源文件：改内容只改这里，再重新导出同名 architecture.png（视口 = 图 + 四周 96px 安全边距）。
+     字号按 README 正文栏约 880px 显示换算：18 号在页面上约 13px，是全图最小字号。
+     重绘意图与依据见同目录 prompt.md。
+     ================================================================== -->
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>三层结构 · Mario 任务助手</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+  :root {
+    --parchment:  #f5f4ed;
+    --ivory:      #faf9f5;
+    --near-black: #141413;
+    --olive:      #504e49;
+    --stone:      #6b6a64;
+    --brand:      #1B365D;
+    --brand-tint: #EEF2F7;
+
+    --serif: "TsangerJinKai02", "Source Han Serif SC", "Source Han Serif CN", "Noto Serif CJK SC",
+             "Noto Serif SC", "Songti SC", "STSong", "SimSun", Georgia, serif;
+  }
+
+  body { background: var(--parchment); }
+
+  /* 导出：视口 = 图 + 四周 96px 安全边距，宽 1024 使 2 倍导出落在 2400–3200px */
+  .diagram { width: 1024px; height: 377px; margin: 96px; }
+  svg { display: block; width: 100%; height: 100%; }
+
+  .node          { fill: var(--ivory); stroke: var(--near-black); stroke-width: 1; }
+  .focal         { fill: var(--brand-tint); stroke: var(--brand); stroke-width: 1; }
+  .arrow         { stroke: var(--olive); stroke-width: 1.2; }
+  .chevron       { fill: none; stroke: var(--olive); stroke-width: 1.5; stroke-linecap: round; }
+  .arrow-focal   { stroke: var(--brand); stroke-width: 1.4; }
+  .chevron-focal { fill: none; stroke: var(--brand); stroke-width: 1.5; stroke-linecap: round; }
+  .hairline      { stroke: #B2B1AC; stroke-width: 0.8; }
+
+  text       { font-family: var(--serif); }
+  .title     { font-size: 22px; font-weight: 500; fill: var(--near-black); }
+  .item      { font-size: 20px; fill: var(--near-black); text-anchor: middle; }
+  .item-sm   { font-size: 18px; fill: var(--near-black); text-anchor: middle; }
+  .sub       { font-size: 18px; fill: var(--olive); }
+</style>
+</head>
+<body>
+<div class="diagram">
+  <svg viewBox="0 0 1000 368" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="arch-title arch-desc">
+    <title id="arch-title">三层结构</title>
+    <desc id="arch-desc">流程编排层是四个运行器，只做编排；它向纯 JVM 判定层询问怎么判，通过设备能力层看屏幕、做动作；判定层是唯一有单元测试的一层，也是图中的焦点</desc>
+
+    <defs>
+      <pattern id="dots" width="22" height="22" patternUnits="userSpaceOnUse">
+        <circle cx="1" cy="1" r="0.9" fill="#E3E2DC"/>
+      </pattern>
+    </defs>
+    <rect width="100%" height="100%" fill="#f5f4ed"/>
+    <rect width="100%" height="100%" fill="url(#dots)" opacity="0.55"/>
+
+    <!-- 上：流程编排，四个运行器并列，细竖线分隔 -->
+    <rect class="node" x="48" y="32" width="904" height="96" rx="4"/>
+    <text class="title" x="72" y="68">流程编排 Application</text>
+    <text class="sub" x="72" y="98">四个运行器，各跑一台状态机</text>
+    <line class="hairline" x1="496" y1="52" x2="496" y2="108"/>
+    <line class="hairline" x1="640" y1="52" x2="640" y2="108"/>
+    <line class="hairline" x1="784" y1="52" x2="784" y2="108"/>
+    <text class="item" x="424" y="88">每日签到</text>
+    <text class="item" x="568" y="88">起点任务</text>
+    <text class="item" x="712" y="88">森林能量</text>
+    <text class="item" x="856" y="88">森林任务</text>
+
+    <!-- 关系：问判定（主线，墨蓝）、看与做（辅线） -->
+    <line class="arrow-focal" x1="268" y1="128" x2="268" y2="184"/>
+    <path class="chevron-focal" d="M264,178 L268,184 L272,178"/>
+    <text class="sub" x="280" y="162">问怎么判</text>
+
+    <line class="arrow" x1="732" y1="128" x2="732" y2="184"/>
+    <path class="chevron" d="M728,178 L732,184 L736,178"/>
+    <text class="sub" x="744" y="162">看屏幕、做动作</text>
+
+    <!-- 下左：纯 JVM 判定（焦点），条目两列两行 -->
+    <rect class="focal" x="48" y="184" width="440" height="152" rx="4"/>
+    <text class="title" x="80" y="220">纯 JVM 判定 Domain</text>
+    <text class="sub" x="80" y="250">只回答「怎么判」，有单元测试</text>
+    <line class="hairline" x1="272" y1="276" x2="272" y2="330"/>
+    <text class="item-sm" x="176" y="292">任务行解析</text>
+    <text class="item-sm" x="368" y="292">匹配策略</text>
+    <text class="item-sm" x="176" y="324">安全闸门</text>
+    <text class="item-sm" x="368" y="324">任务台账</text>
+
+    <!-- 下右：设备能力，条目两列两行 -->
+    <rect class="node" x="512" y="184" width="440" height="152" rx="4"/>
+    <text class="title" x="544" y="220">设备能力 Infrastructure</text>
+    <text class="sub" x="544" y="250">读界面、做手势、管前后台</text>
+    <line class="hairline" x1="736" y1="276" x2="736" y2="330"/>
+    <text class="item-sm" x="640" y="292">无障碍树</text>
+    <text class="item-sm" x="832" y="292">OCR 识别</text>
+    <text class="item-sm" x="640" y="324">手势与返回</text>
+    <text class="item-sm" x="832" y="324">启动与日志</text>
+  </svg>
+</div>
+</body>
+</html>

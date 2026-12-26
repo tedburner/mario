@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<!-- ==================================================================
+     维护型图 · 一键自动化流程（kami 调色板）
+     源文件：改内容只改这里，再重新导出同名 flow.png（视口 = 图 + 四周 96px 安全边距）。
+     字号按 README 正文栏约 880px 显示换算：18 号在页面上约 13px，是全图最小字号。
+     重绘意图与依据见同目录 prompt.md。
+     ================================================================== -->
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>一键自动化 · Mario 任务助手</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+  :root {
+    --parchment:  #f5f4ed;
+    --ivory:      #faf9f5;
+    --near-black: #141413;
+    --olive:      #504e49;
+    --stone:      #6b6a64;
+    --brand:      #1B365D;
+    --brand-tint: #EEF2F7;
+
+    --serif: "TsangerJinKai02", "Source Han Serif SC", "Source Han Serif CN", "Noto Serif CJK SC",
+             "Noto Serif SC", "Songti SC", "STSong", "SimSun", Georgia, serif;
+  }
+
+  body { background: var(--parchment); }
+
+  /* 导出：视口 = 图 + 四周 96px 安全边距，宽 1024 使 2 倍导出落在 2400–3200px */
+  .diagram { width: 1024px; height: 164px; margin: 96px; }
+  svg { display: block; width: 100%; height: 100%; }
+
+  .node    { fill: var(--ivory); stroke: var(--near-black); stroke-width: 1; }
+  .focal   { fill: var(--brand-tint); stroke: var(--brand); stroke-width: 1; }
+  .arrow   { stroke: var(--olive); stroke-width: 1.2; }
+  .chevron { fill: none; stroke: var(--olive); stroke-width: 1.5; stroke-linecap: round; }
+
+  text     { font-family: var(--serif); text-anchor: middle; }
+  .title   { font-size: 22px; font-weight: 500; fill: var(--near-black); }
+  .sub     { font-size: 18px; fill: var(--olive); }
+  .pill    { font-size: 18px; font-weight: 500; fill: var(--near-black); }
+</style>
+</head>
+<body>
+<div class="diagram">
+  <svg viewBox="0 0 1000 160" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="flow-title flow-desc">
+    <title id="flow-title">一键自动化流程</title>
+    <desc id="flow-desc">点「自动化」后依次执行每日签到、起点任务、森林能量、森林任务，结束后给出结果汇总；前一棒收尾后自动接续</desc>
+
+    <defs>
+      <pattern id="dots" width="22" height="22" patternUnits="userSpaceOnUse">
+        <circle cx="1" cy="1" r="0.9" fill="#E3E2DC"/>
+      </pattern>
+    </defs>
+    <rect width="100%" height="100%" fill="#f5f4ed"/>
+    <rect width="100%" height="100%" fill="url(#dots)" opacity="0.55"/>
+
+    <!-- 入口：焦点节点 -->
+    <rect class="focal" x="24" y="56" width="144" height="40" rx="4"/>
+    <text class="pill" x="96" y="82">点「自动化」</text>
+
+    <!-- 四棒任务：等宽 128，间距 28 -->
+    <rect class="node" x="196" y="40" width="128" height="72" rx="4"/>
+    <text class="title" x="260" y="70">每日签到</text>
+    <text class="sub" x="260" y="96">3 个 App</text>
+
+    <rect class="node" x="352" y="40" width="128" height="72" rx="4"/>
+    <text class="title" x="416" y="70">起点任务</text>
+    <text class="sub" x="416" y="96">看广告任务</text>
+
+    <rect class="node" x="508" y="40" width="128" height="72" rx="4"/>
+    <text class="title" x="572" y="70">森林能量</text>
+    <text class="sub" x="572" y="96">自己与好友</text>
+
+    <rect class="node" x="664" y="40" width="128" height="72" rx="4"/>
+    <text class="title" x="728" y="70">森林任务</text>
+    <text class="sub" x="728" y="96">做任务领奖</text>
+
+    <!-- 出口 -->
+    <rect class="node" x="820" y="56" width="144" height="40" rx="4"/>
+    <text class="pill" x="892" y="82">结果汇总</text>
+
+    <!-- 主线：箭头两端落在节点边上 -->
+    <line class="arrow" x1="168" y1="76" x2="196" y2="76"/>
+    <path class="chevron" d="M190,72 L196,76 L190,80"/>
+
+    <line class="arrow" x1="324" y1="76" x2="352" y2="76"/>
+    <path class="chevron" d="M346,72 L352,76 L346,80"/>
+
+    <line class="arrow" x1="480" y1="76" x2="508" y2="76"/>
+    <path class="chevron" d="M502,72 L508,76 L502,80"/>
+
+    <line class="arrow" x1="636" y1="76" x2="664" y2="76"/>
+    <path class="chevron" d="M658,72 L664,76 L658,80"/>
+
+    <line class="arrow" x1="792" y1="76" x2="820" y2="76"/>
+    <path class="chevron" d="M814,72 L820,76 L814,80"/>
+  </svg>
+</div>
+</body>
+</html>
