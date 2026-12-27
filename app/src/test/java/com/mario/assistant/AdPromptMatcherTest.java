@@ -46,9 +46,16 @@ public class AdPromptMatcherTest {
                 new TextBlock("点击商品额外得2点币", 100, 320, 700, 360))));
         assertTrue(AdPromptMatcher.hasAdIncentive(Arrays.asList(
                 new TextBlock("点击商品颜外得2点币", 100, 320, 700, 360))));
+        // 真机 12-27 09:04：同一落地页 OCR 丢掉尾部「2点币」，只剩「点击商品额外得」。
+        assertTrue(AdPromptMatcher.hasAdIncentive(Arrays.asList(
+                new TextBlock("额外奖励继续浏览8秒可获得奖励,点击商品额外得", 100, 320, 900, 360))));
+        assertTrue(AdPromptMatcher.hasAdIncentive(Arrays.asList(
+                new TextBlock("额奖励恭喜已获得奖励,点击商品额外得", 100, 320, 900, 360))));
         assertFalse(AdPromptMatcher.hasAdIncentive(Arrays.asList(
                 new TextBlock("完成3个广告任务得奖励", 50, 900, 600, 950),
                 new TextBlock("去完成", 900, 900, 1050, 950))));
+        assertFalse(AdPromptMatcher.hasAdIncentive(Arrays.asList(
+                new TextBlock("看15秒额外得奖励", 50, 900, 600, 950))));
     }
 
     @Test public void refusesWithoutPlatformDisclosure() {
@@ -123,6 +130,22 @@ public class AdPromptMatcherTest {
                 Arrays.asList(creative, action, merged, adMark), W, H));
         // 严格模板仍只认 11 字披露行，避免把广告素材里的普通长句当成披露行。
         assertNull(AdPromptMatcher.findDetails(Arrays.asList(PROMPT, merged, ACTION), W, H));
+    }
+
+    @Test public void picksVideoActionWhenMergedDisclosureMisreadsFourthChar() {
+        // 真机 12-27 10:04（西湖楼盘轮播广告）：披露行并成
+        // 「进入洋信页或第三方应用后,广告继续计时」，第 4 字被读成「洋」，
+        // 旧判据既不算披露行也不排除候选，导致 stage 1 每帧返回 null 直到 240 秒超时。
+        TextBlock creatives = new TextBlock("宫廷园林造境天地圆满", 300, 1300, 900, 1350);
+        TextBlock action = new TextBlock("点击了解详惰", 400, 2156, 800, 2200);
+        TextBlock merged = new TextBlock("进入洋信页或第三方应用后,广告继续计时", 360, 2249, 840, 2292);
+        TextBlock adMark = new TextBlock("广告", 1060, 2371, 1140, 2400);
+        assertSame(action, AdPromptMatcher.findDetails(
+                Arrays.asList(creatives, action, merged, adMark), W, H));
+        // 11 字严格模板同样容忍第 4 字被读成「洋」。
+        TextBlock strict = new TextBlock("进入洋信页或第三方应用", 360, 2250, 840, 2292);
+        TextBlock action2 = new TextBlock("点击了解详情", 400, 2156, 800, 2200);
+        assertSame(action2, AdPromptMatcher.findDetails(Arrays.asList(action2, strict, adMark), W, H));
     }
 
     @Test public void matchesWeChatBrowseLabelWithObservedMisreadFromLiveFrame() {

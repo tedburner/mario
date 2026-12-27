@@ -254,6 +254,25 @@ public class WelfareTaskLocatorTest {
         assertNull(WelfareTaskLocator.signinClaimButton(Collections.emptyList(), 1200));
     }
 
+    /** 真机 12-27 09:56：携程行的「领奖励」被 OCR 读成「|领奖励」「||领奖励」，仍应认作领取态。 */
+    @Test public void toleratesLeadingNoiseGlyphsOnClaimAndClaimedLabels() {
+        TextBlock title = new TextBlock("去携程签到领积分", 81, 946, 465, 992);
+        for (String variant : new String[]{"|领奖励", "||领奖励", "｜领奖励"}) {
+            TextBlock claim = new TextBlock(variant, 947, 987, 1057, 1025);
+            WelfareTaskLocator.Row row = WelfareTaskLocator.find(Arrays.asList(title, claim), 1200);
+            assertNotNull(variant, row);
+            assertTrue(variant, row.signin);
+            assertSame(variant, claim, WelfareTaskLocator.signinClaimButton(Arrays.asList(title, claim), 1200));
+        }
+        for (String variant : new String[]{"|已领取", "||已领取"}) {
+            TextBlock claimed = new TextBlock(variant, 947, 987, 1057, 1025);
+            assertNull(variant, WelfareTaskLocator.find(Arrays.asList(title, claimed), 1200));
+            assertTrue(variant, WelfareTaskLocator.claimedSignin(Arrays.asList(title, claimed), 1200));
+        }
+        assertEquals("领奖励", WelfareTaskLocator.cleanButtonLabel("|领奖励"));
+        assertEquals("", WelfareTaskLocator.cleanButtonLabel(null));
+    }
+
     @Test public void detectsPendingMilestoneBySubtitle() {
         // 真机 2026-11-20 14:48：上滑过头后“完成3个广告任务得奖励”标题被顶栏盖住，
         // 只剩副标题“+10点章节卡再完成3次可得”（领取后消失），据此先回扫补做。

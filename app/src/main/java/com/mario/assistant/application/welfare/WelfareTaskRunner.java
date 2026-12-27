@@ -152,7 +152,7 @@ public final class WelfareTaskRunner implements TaskRunner {
      */
     private static final long TASK_BUDGET_MS = 720000;
     /**
-     * 连续多久没有任何进展就停：修好关闭逻辑后单支广告应在 90 秒内走完、阅读解锁 170 秒，
+     * 连续多久没有任何进展就停：修好关闭逻辑后单支广告应在 90 秒内走完、阅读解锁约 230 秒，
      * 240 秒的静默窗口足以兜住真卡死，又不会像绝对时长那样把正常的长任务链掐断。
      */
     private static final long STALL_LIMIT_MS = 240000;
@@ -167,6 +167,11 @@ public final class WelfareTaskRunner implements TaskRunner {
     private int dialogStopFrames;
     /** 本帧是否真的点出去关闭了弹窗（dismissKnownDialog 返回 true 也可能只是在等）。 */
     private boolean dialogTappedThisFrame;
+    /**
+     * 阅读解锁的停留时长。真机 12-26 90 秒偶尔不足，放大到 120 秒后 12-27 首轮读满 124 秒
+     * 仍未解锁、第二轮 121 秒才变成「去完成」，故再加余量到 150 秒。
+     */
+    private static final long READING_DURATION_MS = 150000;
     /** 本 run 启动时刻与工作量统计：finish 行带 run=Ns ads=N popups=N，复盘不用再手推时间戳。 */
     private long startedAtMs;
     private int adEntries;
@@ -268,8 +273,10 @@ public final class WelfareTaskRunner implements TaskRunner {
                         + "），已超时停止。");
             }
         } else if (stage == 3) {
-            if (QIDIAN.equals(pkg)) {
-                // 广告自己退回起点：不再按键/重开，直接进入返回后的奖励确认。
+            if (QIDIAN.equals(pkg) && !adFlow.isInApp()) {
+                // 外部广告自己退回起点：不再按键/重开，直接进入返回后的奖励确认。
+                // 内嵌落地页（如起点包名下的京东商品页）前台同样是 QIDIAN，必须留满 15 秒
+                // 再按返回键，否则会被这里当成「已自行返回起点」提前跳走（真机 12-27 09:04）。
                 beginReturnConfirmation(now, 0);
                 log("广告已自行返回起点，等待奖励确认。");
             } else if (adFlow.isBlockedLanding(pkg)) {
@@ -366,8 +373,8 @@ public final class WelfareTaskRunner implements TaskRunner {
                 stop("阅读解锁未完成，请手动检查限时任务状态。");
             } else if (readingPhase == 1) {
                 // 真机 12-26：90 秒里扣掉书架点书到阅读页加载（约 15～30s）后偶尔不足 60 秒，
-                // 行仍停在「再阅读1分钟解锁福利任务」，两次尝试就被判阅读解锁未生效；放宽到 120 秒留余量。
-                if (now - readingStartedAt >= 120000 && !host.ocr().busy()) {
+                // 12-27 120 秒仍出现首轮未解锁，故统一按 READING_DURATION_MS 留足余量。
+                if (now - readingStartedAt >= READING_DURATION_MS && !host.ocr().busy()) {
                     if (host.env().back()) {
                         stage = 0;
                         readingPhase = 0;
@@ -685,7 +692,7 @@ public final class WelfareTaskRunner implements TaskRunner {
         if (row.signin) {
             // 签到类任务：点「去完成」后进入携程签到页，由 STAGE_SIGNIN 点「立即签到」再切回。
             // 该行已是「领奖励」时是「签到过但没领」，复用同一路径等待奖励弹窗即可。
-            String buttonText = row.button.text == null ? "" : row.button.text.replace(" ", "");
+            String buttonText = WelfareTaskLocator.cleanButtonLabel(row.button.text);
             boolean claimOnly = buttonText.startsWith("领");
             signinTask = true;
             signinFrames = 0;
@@ -719,17 +726,18 @@ public final class WelfareTaskRunner implements TaskRunner {
             unlockAttempts++;
             stage = 5;
             readingPhase = 0;
-            // 阅读链路本身就是 120 秒阅读 + 找书导航，静默窗口不能被它自己耗光。
+            // 阅读链路本身就是 READING_DURATION_MS 阅读 + 找书导航，静默窗口不能被它自己耗光。
             lastProgressAt = host.now();
             priorBookTarget = null;
             bookScans = 0;
             readingEntryAt = host.now();
-            unlockDeadline = readingEntryAt + 200000;
-            // 阅读解锁要等页面 + 读满 120 秒，会超过本轮 300 秒的看门狗；按阅读预算顺延，
+            unlockDeadline = readingEntryAt + READING_DURATION_MS + 80000;
+            // 阅读解锁要等页面 + 读满阅读时长，会超过本轮 300 秒的看门狗；按阅读预算顺延，
             // 否则会在读完前一刻被全局 deadline 掐断（真机实测差 1 秒）。
             deadline = Math.max(deadline, unlockDeadline + 60000);
             tap(row.button.left, row.button.top, row.button.right, row.button.bottom,
-                    "已点击「阅读1分钟」，将打开书架第一本书阅读 120 秒。", "阅读入口点击被中断。");
+                    "已点击「阅读1分钟」，将打开书架第一本书阅读 " + (READING_DURATION_MS / 1000) + " 秒。",
+                    "阅读入口点击被中断。");
             return;
         }
         stage = 1;
@@ -1034,7 +1042,8 @@ public final class WelfareTaskRunner implements TaskRunner {
         readingPhase = 1;
         readingStartedAt = now;
         tap(book.left, book.top, book.right, book.bottom,
-                "已打开书架第一本书，开始阅读 120 秒。", "打开书籍被中断。");
+                "已打开书架第一本书，开始阅读 " + (READING_DURATION_MS / 1000) + " 秒。",
+                "打开书籍被中断。");
     }
 
     /** 签到页：连续两帧确认「立即签到」再点；只认这一个文案，推广按钮一概不碰。 */
@@ -1291,11 +1300,13 @@ public final class WelfareTaskRunner implements TaskRunner {
         // 弹窗关不掉时会一直空转（真机 2026-11-23 13:31-13:34 空转 160 秒）。
         long now = host.now();
         if (dialogTapAt > 0 && now - dialogTapAt < 5000) return true; // 刚点过，等弹窗消失
-        // 首帧即点的两种可信路径：无障碍节点精确命中（坐标来自节点树）；OCR 文案被粘连
-        // 但框通过 isCenteredButtonRow 三重几何校验（水平居中+按钮宽度+单行行高）。真机
-        // 2026-11-12 09:00 该弹窗平均要等 2-3 帧才凑齐双帧确认（粘连框时有时无），每次
-        // 多花 4-8 秒、全天 15-30 个弹窗。其余 OCR 路径仍双帧确认防误点。
-        boolean firstFrameSafe = node != null
+        // 首帧即点的可信路径：无障碍节点精确命中（坐标来自节点树）；OCR 文案被粘连
+        // 但框通过 isCenteredButtonRow 三重几何校验（水平居中+按钮宽度+单行行高）；以及
+        // 干净的单框「知道了」。真机 12-27 09:56 携程奖励弹窗只在首帧读出一次「知道了」，
+        // 下一帧起只剩「恭喜获得+1点币」，双帧确认永远凑不齐、弹窗一直盖着。
+        boolean cleanDismissLabel = target != null && target.text != null
+                && target.text.replace(" ", "").equals(DISMISS_LABEL);
+        boolean firstFrameSafe = node != null || cleanDismissLabel
                 || action == DialogDismissPolicy.Action.CLICK_CENTERED
                 || action == DialogDismissPolicy.Action.CLICK_EMBEDDED_CENTER;
         if (!firstFrameSafe && ++dialogFrames < 2) return true;
@@ -1461,9 +1472,10 @@ public final class WelfareTaskRunner implements TaskRunner {
         return true;
     }
 
-    /** 激励视频结束页：顶部「恭喜…奖励」角标（容忍形近字误读）。这种页面在起点内是独立 Activity、吞返回键。 */
+    /** 激励视频结束页：顶部「恭喜…奖励」角标（容忍形近字误读），或轮播完成面板。这种页面在起点内是独立 Activity、吞返回键。 */
     private static boolean isRewardEndCard(List<TextBlock> boxes, int imageHeight) {
         if (boxes == null) return false;
+        if (AdCarouselPolicy.isCompletion(boxes)) return true;
         for (TextBlock box : boxes) {
             if (box == null || box.text == null) continue;
             if (!AdPromptMatcher.isRewardText(box.text)) continue;
@@ -1480,7 +1492,9 @@ public final class WelfareTaskRunner implements TaskRunner {
             boolean mark = "X".equals(text) || "x".equals(text) || "×".equals(text);
             // 真机把左上角返回箭头和关闭键并读成「くX」（11-30 车险广告实测），
             // 允许 1~2 个前导字符，仍限定顶部角标几何，避免误点素材里的装饰性 X。
-            if (!mark && text.length() <= 3 && (text.endsWith("X") || text.endsWith("×"))) mark = true;
+            // 12-27 轮播完成页的关闭键被读成「メ」（两秒后同位置读成「X」），一并当作角标。
+            if (!mark && text.length() <= 3
+                    && (text.endsWith("X") || text.endsWith("×") || text.endsWith("メ"))) mark = true;
             if (!mark) continue;
             if (!isTopCornerClose(box.left, box.right, box.bottom, imageWidth, imageHeight)) {
                 continue; // 只认顶部角标（左上或右上）
@@ -1509,7 +1523,10 @@ public final class WelfareTaskRunner implements TaskRunner {
             String text = box.text.replace(" ", "");
             if (text.contains("页或第三方应用") || text.contains("广告继续计时")) detailFooter = true;
         }
-        return detailFooter || AdPromptMatcher.hasReward(boxes) || AdPromptMatcher.hasAdIncentive(boxes);
+        // 12-27 真机：轮播完成页「恭喜完成任务获得10点章节卡 / 领取奖励 / X」既无披露行也无
+        // 「恭喜…奖励」角标，旧判据认不出，卡到 45 秒超时；按轮播完成面板纳入残留页关闭。
+        return detailFooter || AdPromptMatcher.hasReward(boxes) || AdPromptMatcher.hasAdIncentive(boxes)
+                || AdCarouselPolicy.isCompletion(boxes);
     }
 
     /**
@@ -1517,6 +1534,9 @@ public final class WelfareTaskRunner implements TaskRunner {
      * 此前从不点击，全靠轮播完成时自动发奖兜底；改为双帧确认后主动点掉，奖励到账更直接。
      */
     private boolean handleRewardClaim(List<TextBlock> boxes) {
+        // 轮播完成面板上的「领取奖励」是广告素材进度条的一部分，点击无响应；
+        // 真机 12-27 连点 3 次白占约 10 秒并挡住关闭节点处理，交给残留页关闭。
+        if (AdCarouselPolicy.isCompletion(boxes)) return false;
         TextBlock claim = null;
         for (TextBlock box : boxes) {
             if (box == null || box.text == null) continue;

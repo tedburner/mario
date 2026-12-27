@@ -59,7 +59,7 @@ public final class WelfareTaskLocator {
                 // 真机 ML Kit 把该行按钮读成“领奖励”（其余行是“去完成”）；文案不可靠，
                 // 按“标题右侧、同一行内的唯一短标签”做几何定位。
                 TextBlock button = soleSigninButton(boxes, titleBox, width);
-                if (button == null || button.text.replace(" ", "").startsWith("已")) continue;
+                if (button == null || cleanButtonLabel(button.text).startsWith("已")) continue;
                 return new Row(title, button, false, true);
             }
             TextBlock button = soleButton(boxes, titleBox, width, new String[]{"去完成"});
@@ -76,7 +76,7 @@ public final class WelfareTaskLocator {
         int titleCenter = (title.top + title.bottom) / 2;
         for (TextBlock box : boxes) {
             if (box == null || box.text == null) continue;
-            String text = box.text.replace(" ", "");
+            String text = cleanButtonLabel(box.text);
             if (!text.startsWith("已") || text.length() > 6 || text.contains("携程")) continue;
             if (box.left <= title.right || box.right > width || box.left >= box.right || box.top >= box.bottom) continue;
             int overlap = Math.min(title.bottom, box.bottom) - Math.max(title.top, box.top);
@@ -98,9 +98,19 @@ public final class WelfareTaskLocator {
         if (title == null) return null;
         TextBlock button = soleSigninButton(boxes, title, width);
         if (button == null || button.text == null) return null;
-        String text = button.text.replace(" ", "");
+        String text = cleanButtonLabel(button.text);
         if (text.length() > 6 || !text.startsWith("领")) return null;
         return button;
+    }
+
+    /**
+     * 按钮短标签去噪：去掉 OCR 粘在开头的非文字符号。
+     * 真机 12-27 09:56 携程行的「领奖励」被读成「|领奖励」「||领奖励」，旧判据 startsWith("领")
+     * 失效后既认不出领取态、又把点击误当成「去携程签到」入口。
+     */
+    public static String cleanButtonLabel(String text) {
+        if (text == null) return "";
+        return text.replace(" ", "").replaceFirst("^[^\\u4e00-\\u9fa5A-Za-z0-9]+", "");
     }
     /**
      * 「完成3个广告任务得奖励」是否仍未完成：该行未完成时副标题为「+10点章节卡再完成3次可得」，
@@ -317,7 +327,7 @@ public final class WelfareTaskLocator {
         if (title == null || width <= 0) return false;
         for (TextBlock box : boxes) {
             if (box == null || box.text == null) continue;
-            String text = box.text.replace(" ", "");
+            String text = cleanButtonLabel(box.text);
             if (!text.startsWith("已") || text.length() > 4 || text.contains("携程")) continue;
             if (box.left <= title.right || box.right > width || box.top >= box.bottom) continue;
             if (Math.min(title.bottom, box.bottom) - Math.max(title.top, box.top) > 0) return true;

@@ -89,13 +89,16 @@ public final class AdPromptMatcher {
 
     private static boolean isDisclosureLine(String text) {
         // 平台样板“进入详情页或第三方应用”共 11 字；实机 ML Kit 对第 4 字不稳定
-        // （已观察 详惰/详倩/洋倩），仅放行该单字差异，其余字符必须逐一一致。
-        return text.length() == 11 && text.startsWith("进入详") && text.endsWith("页或第三方应用");
+        // （已观察 详/洋/祥：详惰、详倩、洋信），仅放行该单字差异，其余字符必须逐一一致。
+        return text.length() == 11 && text.startsWith("进入") && text.endsWith("页或第三方应用");
     }
 
     /** 披露行被 OCR 并入说明文字时的识别（不要求严格 11 字，仅用于候选排除）。 */
     private static boolean isDisclosureLike(String text) {
-        return text.startsWith("进入详") && text.contains("页或第三方应用");
+        // 12-27 10:04 真机：同一披露行被读成「进入洋信页或第三方应用后,广告继续计时」，
+        // 第 4 字变成「洋」，旧前缀「进入详」漏排，导致它和 CTA 同时成为候选、
+        // findDetails 每帧返回 null，stage 1 空转到 240 秒静默停止。
+        return text.startsWith("进入") && text.contains("页或第三方应用");
     }
 
     /** 真机实测 (1200x2670)：按钮文字行距披露行约 77px、水平居中、行高约 58px。 */
@@ -146,13 +149,15 @@ public final class AdPromptMatcher {
      * 真机 12-26 15:05：这类页面在前台仍是起点包名，返回后停在上面；OCR 既没有底部披露行
      * 也没有奖励角标，stage 4 认不出是广告详情页，干等 45 秒误报「未能确认返回后的奖励」，
      * 而同一时刻福利中心里「限时惊喜」已经变成「已领取」。
+     * 12-27 真机：同页 OCR 读成「额外奖励继续浏览8秒可获得奖励,点击商品额外得」——尾部
+     * 「2点币」整段丢失，只认「点击 + 点币」会漏判；「点击」与「额外得」同样能确认该激励条。
      */
     public static boolean hasAdIncentive(List<TextBlock> boxes) {
         if (boxes == null) return false;
         for (TextBlock box : boxes) {
             if (box == null || box.text == null) continue;
             String text = box.text.replace(" ", "");
-            if (text.contains("点击") && text.contains("点币")) return true;
+            if (text.contains("点击") && (text.contains("点币") || text.contains("额外得"))) return true;
         }
         return false;
     }
