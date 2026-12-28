@@ -10,8 +10,10 @@ package com.mario.assistant.domain.forest;
 public final class CtaClassifier {
     public enum Action { CLAIM, DRAW, ENTER, DONE, REJECT, NONE }
 
+    /** 「继续看 / 得更多」是当日已看过一轮的后续入口：归为 DONE 让解析器能看见整行，行级取舍交给策略。 */
     private static final String[] DONE_WORDS = {
-            "今日完成", "已完成", "已领取", "已领", "领完", "已参与", "明天再来", "已抽奖"
+            "今日完成", "已完成", "已领取", "已领", "领完", "已参与", "明天再来", "已抽奖",
+            "继续看", "得更多"
     };
     /** 交易/安装类入口：点进去会产生下单、支付或下载，一律不做。 */
     private static final String[] REJECT_WORDS = {

@@ -114,6 +114,20 @@ public class ForestTaskParserTest {
         assertEquals(10, pages.browseSeconds());
     }
 
+    /** 真机 12-28 更多任务整列都是「继续看」：要能被解析出来并走策略跳过，而不是静默丢弃。 */
+    @Test public void parsesContinueWatchingRowsAndSkipsThem() {
+        List<UiNode> nodes = new ArrayList<>();
+        nodes.add(n(0, "逛一逛美团视频", 282, 800, 799, 880));
+        nodes.add(n(1, "继续看", 838, 800, 1101, 880));
+        nodes.add(n(2, "+20g", 916, 784, 1108, 826));
+        List<ForestTask> tasks = ForestTaskParser.parse(nodes, 1200, 2620, INSTALLED);
+        assertEquals(1, tasks.size());
+        assertEquals("逛一逛美团视频", tasks.get(0).title);
+        assertEquals("继续看", tasks.get(0).cta);
+        assertEquals(ForestTask.Kind.SKIP, tasks.get(0).kind);
+        assertTrue(tasks.get(0).reason.contains("当日任务已完成"));
+    }
+
     @Test public void ignoresZeroBoundsRows() {
         List<ForestTask> tasks = ForestTaskParser.parse(rewardPage(), 1200, 2620, INSTALLED);
         for (ForestTask task : tasks) {

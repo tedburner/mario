@@ -80,16 +80,18 @@ public class ForestTaskPolicyTest {
     }
 
     /**
-     * 真机 2026-11-10 出现「车险双11查报价抽大奖」「西湖益联保启动参保」。
-     * 口径：只要点进去只是浏览、不产生支付/下单，就允许执行（落地页内不做任何点击）。
+     * 真机 2026-12-28 奖励页：「给孩子添加1份保障 / 去完成」「添加小荷包能量插件 / 去完成」。
+     * 即使按钮是「去完成」，保险/小荷包类涉及开通、保障与授权，按标题关键词整类跳过。
      */
-    @Test public void browseOnlyInsuranceTopicsAreAllowed() {
-        assertEquals(ForestTask.Kind.BROWSE, ForestTaskPolicy.decide(
+    @Test public void skipsInsuranceAndBudgetPlanTopics() {
+        assertEquals(ForestTask.Kind.SKIP, ForestTaskPolicy.decide(
                 "车险双11查报价抽大奖", "去看看", "", INSTALLED).kind);
-        assertEquals(ForestTask.Kind.BROWSE, ForestTaskPolicy.decide(
+        assertEquals(ForestTask.Kind.SKIP, ForestTaskPolicy.decide(
                 "西湖益联保启动参保", "去看看", "", INSTALLED).kind);
-        assertEquals(ForestTask.Kind.BROWSE, ForestTaskPolicy.decide(
+        assertEquals(ForestTask.Kind.SKIP, ForestTaskPolicy.decide(
                 "车险双11查报价抽大奖", "去完成", "", INSTALLED).kind);
+        assertEquals(ForestTask.Kind.SKIP, ForestTaskPolicy.decide(
+                "开通小荷包领能量", "去完成", "", INSTALLED).kind);
     }
 
     /** 「去完成」不再一律跳过：落地页只停留浏览，不点任何按钮。 */

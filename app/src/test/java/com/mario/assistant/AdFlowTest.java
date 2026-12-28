@@ -89,6 +89,20 @@ public class AdFlowTest {
         assertTrue(flow.isInApp());
         assertTrue(flow.shouldReturn("com.qidian.QDReader", 17000));
     }
+    @Test public void inAppDetailHoppingToExternalAppContinuesChain() {
+        // 真机 2026-12-28：起点站内详情页加载 2 秒后跳到微信，旧逻辑把微信当未识别应用停掉整轮。
+        AdFlow flow = new AdFlow();
+        flow.detailsRequested();
+        flow.observeDetailInApp(1000);
+        assertTrue(flow.isInApp());
+        assertTrue(flow.observeChainHop("com.tencent.mm"));
+        assertFalse(flow.isInApp());
+        assertTrue(flow.isDestination("com.tencent.mm"));
+        // 15 秒仍从站内详情开始计时，跳出去不重置。
+        assertFalse(flow.shouldReturn("com.tencent.mm", 15999));
+        assertTrue(flow.shouldReturn("com.tencent.mm", 16000));
+        assertEquals("com.tencent.mm", flow.chainDescription());
+    }
     @Test public void inAppModeIgnoredAfterExternalDetailConfirmed() {
         AdFlow flow = new AdFlow();
         flow.detailsRequested();
