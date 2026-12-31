@@ -194,6 +194,10 @@ public final class ForestTaskRunner implements TaskRunner {
     private static final Pattern BLANKS = Pattern.compile("[\\s\\u00a0\\u2000-\\u200a\\u3000]");
     private String lastSignature;
     private String priorKey;
+    private boolean rewardOcrReady;
+    private boolean rewardOcrInFlight;
+    private List<TextBlock> rewardOcrBoxes = Collections.emptyList();
+    private int lastTickStage = -1;
     private boolean lastClickWasClaim;
     private final ForestTaskProgress progress = new ForestTaskProgress();
 
@@ -263,6 +267,8 @@ public final class ForestTaskRunner implements TaskRunner {
             return;
         }
         try {
+            if (stage == 0 && lastTickStage != 0) rewardOcrReady = false;
+            lastTickStage = stage;
             if (stage == 0) scanRewardPage(now);
             else if (stage == 1) observeAfterTap(now);
             else if (stage == 2) waitReturn(now);
@@ -337,10 +343,30 @@ public final class ForestTaskRunner implements TaskRunner {
             return;
         }
         if (claimMilestone(tree, now)) return;
-        List<ForestTask> tasks = ForestTaskParser.parse(tree.nodes, tree.width, tree.height,
-                host.env()::isInstalled);
+        // 任务标题是画布绘制、无障碍树里没有文本节点，必须先做 OCR 还原真实行标题再选行。
+        if (!rewardOcrReady) {
+            if (rewardOcrInFlight || host.ocr().busy()) return;
+            rewardOcrInFlight = true;
+            host.ocr().recognize(boxes -> {
+                rewardOcrInFlight = false;
+                if (!token.isCurrent() || stage != 0) return;
+                rewardOcrBoxes = boxes == null ? Collections.emptyList() : boxes;
+                rewardOcrReady = true;
+            }, error -> rewardOcrInFlight = false);
+            return;
+        }
+        List<ForestTask> tasks = ForestTaskParser.parse(tree.nodes, rewardOcrBoxes,
+                tree.width, tree.height, host.env()::isInstalled);
         lastTasks = tasks;
         log("forest tasks=" + ForestTaskParser.describe(tasks));
+        StringBuilder ocrDiag = new StringBuilder();
+        for (TextBlock b : rewardOcrBoxes) {
+            if (b == null || b.text == null || b.centerY() < 1050 || b.left > 840) continue;
+            if (ocrDiag.length() > 0) ocrDiag.append('|');
+            ocrDiag.append(b.text).append('[').append(b.left).append(',').append(b.top)
+                    .append('-').append(b.right).append(',').append(b.bottom).append(']');
+        }
+        Diag.i(TAG, "forest ocr-rows=" + ocrDiag);
         // 交易类入口（真机 12-26 幻影「去下单」）的原始节点几何：先取证再定标题配对阈值。
         for (ForestTask task : tasks) {
             if (task.kind == ForestTask.Kind.SKIP && task.reason != null
@@ -474,6 +500,8 @@ public final class ForestTaskRunner implements TaskRunner {
             }
             scrolls++;
             swipe(true);
+            rewardOcrReady = false;
+            priorKey = null;
             log("森林：已向上滑动，继续查找下方任务。");
             return;
         }
@@ -1831,7 +1859,7 @@ public final class ForestTaskRunner implements TaskRunner {
 
     /** 只有同一任务仍停在原坐标时才补一次坐标点击，避免页面已变化时误点其他按钮。 */
     private boolean stillAtSameSpot(UiTree tree) {
-        List<ForestTask> tasks = ForestTaskParser.parse(tree.nodes, tree.width, tree.height,
+        List<ForestTask> tasks = ForestTaskParser.parse(tree.nodes, rewardOcrBoxes, tree.width, tree.height,
                 host.env()::isInstalled);
         for (ForestTask task : tasks) {
             if (task.title.equals(taskTitle) && task.left == tapLeft && task.top == tapTop) {
@@ -1847,7 +1875,7 @@ public final class ForestTaskRunner implements TaskRunner {
      */
     private boolean rowUnchanged(UiTree tree, ForestTask.Kind kind) {
         if (tree.hasText("知道了") || tree.hasText("立即抽奖") || tree.hasText("收下奖励")) return false;
-        List<ForestTask> tasks = ForestTaskParser.parse(tree.nodes, tree.width, tree.height,
+        List<ForestTask> tasks = ForestTaskParser.parse(tree.nodes, rewardOcrBoxes, tree.width, tree.height,
                 host.env()::isInstalled);
         for (ForestTask task : tasks) {
             if (task.title.equals(taskTitle) && task.left == tapLeft && task.top == tapTop) {

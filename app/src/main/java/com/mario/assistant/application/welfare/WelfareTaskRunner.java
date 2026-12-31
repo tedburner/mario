@@ -13,6 +13,7 @@ import com.mario.assistant.domain.welfare.AdCarouselPolicy;
 import com.mario.assistant.domain.welfare.AdFlow;
 import com.mario.assistant.domain.welfare.AdPromptMatcher;
 import com.mario.assistant.domain.welfare.DialogDismissPolicy;
+import com.mario.assistant.domain.welfare.HomePopupDismissPolicy;
 import com.mario.assistant.domain.welfare.ReadingNavigationPolicy;
 import com.mario.assistant.domain.welfare.SigninPolicy;
 import com.mario.assistant.domain.welfare.TaskEntryBudget;
@@ -131,6 +132,10 @@ public final class WelfareTaskRunner implements TaskRunner {
     private int tabBacks;
     private int tabStuckFrames;
     private static final int MAX_TAB_BACKS = 2;
+    /** 起点首页/导航阶段画布遮挡弹窗：双帧稳定锚点、已点关闭次数与上次点击时刻。 */
+    private HomePopupDismissPolicy.Target priorHomePopupTarget;
+    private int homePopupTaps;
+    private long homePopupTapAt;
     /** 起点停在吞返回键的广告/内页时，回桌面清栈重启起点的次数。 */
     private int freshRestarts;
     private static final int MAX_FRESH_RESTARTS = 2;
@@ -208,6 +213,9 @@ public final class WelfareTaskRunner implements TaskRunner {
         limitedAdChecked = false;
         milestoneCheckScans = 0;
         adFlow = new AdFlow();
+        priorHomePopupTarget = null;
+        homePopupTaps = 0;
+        homePopupTapAt = 0;
         // 串联运行时上一个任务可能把前台留在其他应用：不在起点就自行唤起
         // （单独运行时主界面已启动起点，这里只是把已有任务栈唤到前台，不改页面）。
         if (!QIDIAN.equals(host.env().foreground()) && !host.env().launch(QIDIAN, false)) {
@@ -655,6 +663,7 @@ public final class WelfareTaskRunner implements TaskRunner {
                 }
             } else {
                 emptyScans = 0;
+                if (dismissHomeOverlayPopup(boxes, imageWidth, imageHeight, capturedAt)) return;
                 attemptTabNavigation(boxes, imageWidth, imageHeight, capturedAt);
             }
             return;
@@ -816,6 +825,47 @@ public final class WelfareTaskRunner implements TaskRunner {
         deadline = host.now() + TASK_BUDGET_MS;
         lastProgressAt = host.now();
         log(reason + "继续查找下一个任务。");
+    }
+
+    /**
+     * 导航阶段关闭起点首页画布遮挡弹窗（PopupWindow 吞返回键、拦截「我的」标签点击）。
+     * 只点判定给出的关闭位（OCR 读出的 CTA 正下方孤立 X，或 CTA 下方几何关闭位），绝不点弹窗 CTA；
+     * 返回 true 表示本帧按遮挡弹窗处理（等待或已点关闭），不再触发底部「我的」标签点击。
+     */
+    private boolean dismissHomeOverlayPopup(List<TextBlock> boxes, int imageWidth, int imageHeight,
+                                            long capturedAt) {
+        long now = host.now();
+        HomePopupDismissPolicy.Decision decision = HomePopupDismissPolicy.decide(
+                boxes, imageWidth, imageHeight, priorHomePopupTarget, homePopupTaps, homePopupTapAt, now, capturedAt);
+        if (decision.action == HomePopupDismissPolicy.Action.NONE) {
+            priorHomePopupTarget = null;
+            return false;
+        }
+        // 遮挡弹窗处理期间清掉标签双帧缓存，避免弹窗刚关掉就用旧锚点立刻点「我」。
+        priorTabTarget = null;
+        priorHomePopupTarget = decision.target;
+        if (decision.action == HomePopupDismissPolicy.Action.WAIT) {
+            Diag.i(TAG, "home-popup wait cta=" + boxSummary(decision.target.cta)
+                    + " close=" + decision.target.x + "," + decision.target.y
+                    + " method=" + decision.target.method + " taps=" + homePopupTaps);
+            return true;
+        }
+        if (decision.action == HomePopupDismissPolicy.Action.STOP) {
+            stop("起点首页遮挡弹窗（「" + decision.target.cta.text + "」）已尝试关闭 "
+                    + homePopupTaps + " 次仍未消失，请手动关闭后重试。");
+            return true;
+        }
+        if (!allow(ActionGuard.Surface.DIALOG, "关闭")) return true;
+        homePopupTaps++;
+        homePopupTapAt = now;
+        priorHomePopupTarget = null;
+        popupCloses++;
+        int x = decision.target.x, y = decision.target.y;
+        Diag.i(TAG, "home-popup close tap at=" + x + "," + y + " method=" + decision.target.method
+                + " taps=" + homePopupTaps + " cta=" + boxSummary(decision.target.cta));
+        tap(x - 4, y - 4, x + 4, y + 4,
+                "已点击起点首页遮挡弹窗的关闭按钮。", "关闭起点首页遮挡弹窗被中断。");
+        return true;
     }
 
     /** 福利中心之外且尚未进入任务页时，点击底部唯一的“我的”标签实现全自动进入我的页面。 */

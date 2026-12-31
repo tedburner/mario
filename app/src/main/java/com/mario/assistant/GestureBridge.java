@@ -100,6 +100,11 @@ public final class GestureBridge extends BroadcastReceiver {
                 Diag.i(TAG, "treasure ok=" + ok);
                 return;
             }
+            if ("stop".equals(type)) {
+                service.cancel();
+                Diag.i(TAG, "stop");
+                return;
+            }
             if ("back".equals(type)) {
                 boolean ok = service.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK);
                 Diag.i(TAG, "back ok=" + ok);

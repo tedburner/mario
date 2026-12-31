@@ -30,7 +30,7 @@ public final class ForestTaskPolicy {
      * 奖励/天数进度碎片（真机 12-26：「417天/去保护」「153.5g12天/去领取」「376.5g13天/去看看」）。
      * 它们是能量条/古树状态行的碎片，不是任务行；点进去只会白耗一轮浏览。
      */
-    private static final Pattern PROGRESS_FRAGMENT =
+    static final Pattern PROGRESS_FRAGMENT =
             Pattern.compile("^\\d+(?:\\.\\d+)?g?\\d*天$");
     private static final String[] INTERNAL_KEYWORDS = {
             "支付宝", "蚂蚁", "森林", "农场", "神奇海洋", "淘金币", "公益", "庄园", "芭芭", "能量", "活力值"

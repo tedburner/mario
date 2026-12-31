@@ -26,8 +26,8 @@ adb shell am start -n com.mario.assistant/.MainActivity --activity-clear-task \
 
 调试桥（仅 debug 包，`GestureBridge`）：单测某个子流程时用
 `adb shell am start -n com.mario.assistant/.MainActivity --es gesture_cmd t --es type treasure`
-（type 可选 arm / checkin / recover / collect / treasure / back / tap / swipe；
-`arm` = 单独跑一轮森林任务，`checkin` = 单独跑一轮每日签到）。
+（type 可选 arm / checkin / recover / collect / treasure / stop / back / tap / swipe；
+`arm` = 单独跑一轮森林任务，`checkin` = 单独跑一轮每日签到，`stop` = 停止当前运行）。
 注意 `am broadcast -a com.mario.assistant.GESTURE` 在 HyperOS 上 receiver 收不到，必须走 activity intent。
 
 ## 取证

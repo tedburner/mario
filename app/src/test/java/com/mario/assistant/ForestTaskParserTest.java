@@ -3,6 +3,7 @@ package com.mario.assistant;
 import com.mario.assistant.domain.forest.ForestTask;
 import com.mario.assistant.domain.forest.ForestTaskParser;
 import com.mario.assistant.domain.forest.ForestTaskPolicy;
+import com.mario.assistant.domain.model.TextBlock;
 import com.mario.assistant.domain.model.UiNode;
 
 import java.util.ArrayList;
@@ -228,5 +229,139 @@ public class ForestTaskParserTest {
         assertEquals("去参与", tasks.get(0).cta);
         assertEquals(ForestTask.Kind.BROWSE, tasks.get(0).kind);
         assertEquals(ForestTaskPolicy.ALIPAY, tasks.get(0).targetPackage);
+    }
+
+    /**
+     * 真机 2026-12-31 09:57 取证：6 行真实任务的标题都是画布绘制（无节点），树上只有 CTA；
+     * 左邻 ±90px 内的「重新加载」与底栏「森林广场/公益林」属于背景层（clip=0..MAX）。
+     * 旧逻辑把 6 行错配成 3 个假任务、丢掉另外 3 行；OCR 配对后 6 行标题必须与截图一致。
+     */
+    private static final List<UiNode> REAL_12_31_NODES = new ArrayList<>();
+    private static final List<TextBlock> REAL_12_31_OCR = new ArrayList<>();
+    static {
+        REAL_12_31_NODES.add(n(1, "任务进度:", 91, 942, 253, 997));
+        REAL_12_31_NODES.add(n(2, "15", 292, 942, 331, 997));
+        REAL_12_31_NODES.add(n(3, "+40g已领取", 445, 880, 627, 1001));
+        // 背景层游离文字与底栏节点（clip 无约束）
+        REAL_12_31_NODES.add(new UiNode(4, "重新加载", 494, 1560, 705, 1641, false, true));
+        REAL_12_31_NODES.add(new UiNode(5, "森林广场", 48, 2219, 250, 2301, false, true));
+        REAL_12_31_NODES.add(new UiNode(6, "公益林", 471, 2307, 689, 2564, true, true));
+
+        String[][] ctas = {{"逛一逛", "1287"}, {"去抽奖", "1517"}, {"去看看", "1748"},
+                {"去看看", "1979"}, {"去下单", "2210"}, {"去看看", "2444"}};
+        String[] rewards = {"+30g", "x1", "+30g", "+10g", "+30g", "+10"};
+        for (int i = 0; i < ctas.length; i++) {
+            int top = Integer.parseInt(ctas[i][1]);
+            REAL_12_31_NODES.add(new UiNode(10 + i, ctas[i][0], 838, top, 1098, top + 81,
+                    true, true, 445, 2606));
+            REAL_12_31_NODES.add(new UiNode(20 + i, rewards[i], 916, top - 17, 1108, top + 26,
+                    false, true, 445, 2606));
+        }
+        String[] titles = {"逛支付宝会员中心", "玩一玩三国冰河时代", "逛一逛神奇海洋",
+                "全新组队实物周边上线", "下单旧衣回收,就得能量", "逛一逛黄金频道"};
+        int[] centers = {1327, 1558, 1788, 2019, 2250, 2483};
+        for (int i = 0; i < titles.length; i++) {
+            REAL_12_31_OCR.add(new TextBlock(titles[i], 282, centers[i] - 22, 700, centers[i] + 22));
+        }
+    }
+
+    @Test public void pairsCanvasTitlesFromOcrAndNeverWithBackgroundNav() {
+        List<ForestTask> tasks = ForestTaskParser.parse(REAL_12_31_NODES, REAL_12_31_OCR,
+                1200, 2670, INSTALLED);
+        assertEquals(6, tasks.size());
+        assertEquals("逛支付宝会员中心", tasks.get(0).title);
+        assertEquals("逛一逛", tasks.get(0).cta);
+        assertEquals(ForestTask.Kind.BROWSE, tasks.get(0).kind);
+        assertEquals("玩一玩三国冰河时代", tasks.get(1).title);
+        assertEquals(ForestTask.Kind.DRAW, tasks.get(1).kind);
+        assertEquals("逛一逛神奇海洋", tasks.get(2).title);
+        assertEquals("全新组队实物周边上线", tasks.get(3).title);
+        assertEquals("下单旧衣回收,就得能量", tasks.get(4).title);
+        assertEquals(ForestTask.Kind.SKIP, tasks.get(4).kind);
+        assertEquals("逛一逛黄金频道", tasks.get(5).title);
+        assertEquals("去看看", tasks.get(5).cta);
+        for (ForestTask t : tasks) {
+            assertNotEquals("重新加载", t.title);
+            assertNotEquals("森林广场", t.title);
+            assertNotEquals("公益林", t.title);
+        }
+    }
+
+    @Test public void backgroundNodesAreExcludedEvenWithoutOcr() {
+        List<ForestTask> tasks = ForestTaskParser.parse(REAL_12_31_NODES, null,
+                1200, 2670, INSTALLED);
+        // 没有 OCR 时宁可解析不出，也绝不再拿背景底栏/游离文字冒充标题
+        assertEquals(0, tasks.size());
+    }
+
+    @Test public void ocrIgnoresLeftIconNumbersAndHeaderBanner() {
+        List<UiNode> nodes = new ArrayList<>();
+        nodes.add(n(1, "任务进度:", 91, 942, 253, 997));
+        nodes.add(new UiNode(2, "去看看", 838, 1517, 1098, 1599, true, true, 445, 2606));
+        List<TextBlock> ocr = new ArrayList<>();
+        ocr.add(new TextBlock("30g", 110, 1300, 190, 1350)); // 左侧圆图标里的数字
+        ocr.add(new TextBlock("今日继续赚能量", 300, 1120, 600, 1170)); // 列表上方横幅，垂直距离过远
+        ocr.add(new TextBlock("看15s直播得能量", 282, 1535, 660, 1580)); // 真实标题
+        ocr.add(new TextBlock("x1", 916, 1501, 980, 1540)); // 右侧奖励角标
+        List<ForestTask> tasks = ForestTaskParser.parse(nodes, ocr, 1200, 2670, INSTALLED);
+        assertEquals(1, tasks.size());
+        assertEquals("看15s直播得能量", tasks.get(0).title);
+        assertEquals(15, tasks.get(0).browseSeconds());
+    }
+
+    /** 真机 12-31 10:02：列表滚到底（任务进度锚点离屏，listTop=0），背景「去保护」混进来，7 行「继续看」被分类器丢掉。 */
+    @Test public void scrolledBottomListExcludesHomeCtaAndParsesContinueRows() {
+        List<UiNode> nodes = new ArrayList<>();
+        nodes.add(new UiNode(0, "去保护", 975, 282, 1101, 347, true, true, 0, Integer.MAX_VALUE));
+        nodes.add(new UiNode(1, "422天", 390, 286, 529, 412, false, true));
+        nodes.add(new UiNode(2, "继续看", 838, 1287, 1098, 1368, true, true, 445, 2606));
+        nodes.add(new UiNode(3, "继续看", 838, 1748, 1098, 1829, true, true, 445, 2606));
+        nodes.add(new UiNode(4, "已完成", 838, 1979, 1098, 2060, true, true, 445, 2606));
+        nodes.add(n(5, "更多任务，敬请期待", 420, 2520, 800, 2570));
+        List<TextBlock> ocr = new ArrayList<>();
+        ocr.add(new TextBlock("422天", 390, 320, 529, 380));
+        ocr.add(new TextBlock("去森林寻宝抽1t能量", 282, 1305, 720, 1350));
+        ocr.add(new TextBlock("看15s直播得能量", 282, 1765, 680, 1810));
+        ocr.add(new TextBlock("去收一次好友能量", 282, 1998, 660, 2042));
+        List<ForestTask> tasks = ForestTaskParser.parse(nodes, ocr, 1200, 2670, INSTALLED);
+        assertEquals(3, tasks.size());
+        assertEquals("去森林寻宝抽1t能量", tasks.get(0).title);
+        assertEquals(ForestTask.Kind.BROWSE, tasks.get(0).kind); // 寻宝继续看按策略进入
+        assertEquals("看15s直播得能量", tasks.get(1).title);
+        assertEquals(ForestTask.Kind.SKIP, tasks.get(1).kind); // 策略层决定跳过而非整行丢失
+        assertEquals("去收一次好友能量", tasks.get(2).title);
+        assertEquals(ForestTask.Kind.DONE, tasks.get(2).kind);
+    }
+
+    /** 真机 12-31 10:09 OCR：「30g」读成「300」与标题合并成「300看15s直播得能量[137,...-608,...]」。 */
+    @Test public void stripsIconEnergyPrefixWhenOcrMergesCircleIntoTitle() {
+        List<UiNode> nodes = new ArrayList<>();
+        nodes.add(new UiNode(1, "继续看", 838, 1152, 1098, 1233, true, true, 445, 2606));
+        nodes.add(new UiNode(2, "继续看", 838, 1382, 1098, 1463, true, true, 445, 2606));
+        nodes.add(new UiNode(3, "继续看", 838, 1613, 1098, 1694, true, true, 445, 2606));
+        List<TextBlock> ocr = new ArrayList<>();
+        ocr.add(new TextBlock("300看15s直播得能量", 137, 1162, 608, 1225));
+        ocr.add(new TextBlock("200逛惊喜市集领红包", 113, 1391, 628, 1457));
+        ocr.add(new TextBlock("10g", 131, 1623, 227, 1702)); // 纯图标框，不能当标题
+        ocr.add(new TextBlock("去AI摸鱼得能量", 286, 1628, 620, 1672));
+        List<ForestTask> tasks = ForestTaskParser.parse(nodes, ocr, 1200, 2670, INSTALLED);
+        assertEquals(3, tasks.size());
+        assertEquals("看15s直播得能量", tasks.get(0).title);
+        assertEquals(15, tasks.get(0).browseSeconds());
+        assertEquals("逛惊喜市集领红包", tasks.get(1).title);
+        assertEquals("去AI摸鱼得能量", tasks.get(2).title);
+    }
+
+    @Test public void stripsNonNumericIconNoiseToKeepTitleKeyStable() {
+        List<UiNode> nodes = new ArrayList<>();
+        nodes.add(new UiNode(1, "继续看", 838, 1152, 1098, 1233, true, true, 445, 2606));
+        nodes.add(new UiNode(2, "已完成", 838, 1382, 1098, 1463, true, true, 445, 2606));
+        List<TextBlock> ocr = new ArrayList<>();
+        ocr.add(new TextBlock("r去森林寻宝抽1t能量", 120, 1162, 640, 1225));
+        ocr.add(new TextBlock("(10g去淘宝看科普视频", 110, 1391, 640, 1457));
+        List<ForestTask> tasks = ForestTaskParser.parse(nodes, ocr, 1200, 2670, INSTALLED);
+        assertEquals(2, tasks.size());
+        assertEquals("去森林寻宝抽1t能量", tasks.get(0).title);
+        assertEquals("去淘宝看科普视频", tasks.get(1).title);
     }
 }

@@ -25,7 +25,7 @@ public final class CtaClassifier {
     /** 进入型任务的动词前缀（浏览、游玩、守护、参与…）。 */
     private static final String[] ENTER_PREFIXES = {
             "去", "逛", "看", "玩", "马上", "立即", "参与", "参加", "领", "签到",
-            "做", "守护", "查", "测", "收", "兑"
+            "做", "守护", "查", "测", "收", "兑", "继续", "得更多"
     };
     /** 森林主页上的非任务入口，避免滚动后误当任务行点击。 */
     private static final String[] HOME_NOISE = {
