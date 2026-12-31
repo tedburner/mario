@@ -96,8 +96,12 @@ public final class MainActivity extends Activity {
                 "未找到支付宝。", "com.eg.android.AlipayGphone", false, TaskService::arm);
         View energyCell = gridRunButton("森林能量", Sprites.leaf(), MarioTheme.PIPE,
                 "未找到支付宝。", "com.eg.android.AlipayGphone", false, TaskService::armEnergy);
+        View manorCell = gridRunButton("森林庄园", Sprites.coin(), MarioTheme.PIPE,
+                "未找到支付宝。", "com.eg.android.AlipayGphone", false, TaskService::armForestManor);
+        View farmCell = gridRunButton("森林农场", Sprites.questionBlock(), MarioTheme.PIPE,
+                "未找到支付宝。", "com.eg.android.AlipayGphone", false, TaskService::armForestFarm);
         root.addView(gridRow(checkinCell, readingCell, energyCell));
-        root.addView(stacked(gridRow(forestCell), 10, 10));
+        root.addView(stacked(gridRow(forestCell, manorCell, farmCell), 10, 10));
         TextView stop = MarioTheme.button(this, "停止运行",
                 PixelArt.sprite(this, Sprites.bomb(), 24), MarioTheme.DANGER, 17, 54);
         stop.setOnClickListener(v -> {

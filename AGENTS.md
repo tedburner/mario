@@ -1,7 +1,7 @@
 # AGENTS.md
 
 Mario 任务助手：Android 无障碍服务驱动的个人任务自动化 App（纯 Java，无第三方框架）。
-当前处理四件事：名单 APP 每日签到、起点读书福利中心、蚂蚁森林能量、蚂蚁森林任务。
+当前处理六件事：名单 APP 每日签到、起点读书福利中心、蚂蚁森林能量、蚂蚁森林任务、蚂蚁庄园任务、芭芭农场任务。
 
 ## 怎么跑
 
@@ -25,10 +25,12 @@ adb shell am start -n com.mario.assistant/.MainActivity --activity-clear-task \
 文档里统一称「小米 15」，不要混用型号串。
 
 调试桥（仅 debug 包，`GestureBridge`）：单测某个子流程时用
-`adb shell am start -n com.mario.assistant/.MainActivity --es gesture_cmd t --es type treasure`
-（type 可选 arm / checkin / recover / collect / treasure / stop / back / tap / swipe；
-`arm` = 单独跑一轮森林任务，`checkin` = 单独跑一轮每日签到，`stop` = 停止当前运行）。
-注意 `am broadcast -a com.mario.assistant.GESTURE` 在 HyperOS 上 receiver 收不到，必须走 activity intent。
+`adb shell am start -n com.mario.assistant/.MainActivity --activity-clear-task --es gesture_cmd t --es type treasure`
+（type 可选 arm / checkin / recover / collect / treasure / manor / farm / dump / stop / back / tap / swipe；
+`arm` = 单独跑一轮森林任务，`checkin` = 单独跑一轮每日签到，`manor` = 森林庄园，`farm` = 森林农场，
+`dump` = 输出 a11y 节点与 OCR 到 logcat，`stop` = 停止当前运行）。
+注意必须带 `--activity-clear-task`（否则旧任务被提到前台、不走 `onCreate`）；
+`am broadcast -a com.mario.assistant.GESTURE` 在 HyperOS 上 receiver 收不到，必须走 activity intent。
 
 ## 取证
 

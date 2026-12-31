@@ -76,6 +76,18 @@ public final class TaskService extends AccessibilityService implements RunHost {
         if (scanHandler == null || coordinator == null) { save("识别线程未就绪，请稍后重试。"); return; }
         scanHandler.post(() -> coordinator.start(new ForestEnergyRunner()));
     }
+    /** 森林庄园（蚂蚁庄园）：饲料任务、收蛋、喂食与捐蛋，单独按钮与调试桥触发。 */
+    void armForestManor() {
+        if (scanHandler == null || coordinator == null) { save("识别线程未就绪，请稍后重试。"); return; }
+        scanHandler.post(() -> coordinator.start(
+                new com.mario.assistant.application.forest.ManorTaskRunner()));
+    }
+    /** 森林农场（芭芭农场）：施肥领里程碑与任务列表白名单，单独按钮与调试桥触发。 */
+    void armForestFarm() {
+        if (scanHandler == null || coordinator == null) { save("识别线程未就绪，请稍后重试。"); return; }
+        scanHandler.post(() -> coordinator.start(
+                new com.mario.assistant.application.forest.FarmTaskRunner()));
+    }
     void inspectReading() {
         if (scanHandler == null || coordinator == null) { save("识别线程未就绪，请稍后重试。"); return; }
         save("准备识别起点福利中心。");
@@ -150,6 +162,35 @@ public final class TaskService extends AccessibilityService implements RunHost {
     boolean debugForestTreasure() {
         if (scanHandler == null || coordinator == null) return false;
         scanHandler.post(() -> coordinator.start(new ForestTaskRunner(ForestTaskRunner.Mode.DEBUG_TREASURE)));
+        return true;
+    }
+    /** 仅调试桥使用：在扫描线程抓取当前窗口无障碍节点与 OCR 行写入 logcat（取证用，不执行点击）。 */
+    boolean debugDumpScreen() {
+        if (scanHandler == null) return false;
+        scanHandler.post(() -> {
+            com.mario.assistant.infrastructure.a11y.UiTree tree = trees.capture();
+            Diag.i("MarioAdDiag", "dump begin pkg=" + tree.packageName + " w=" + tree.width + " h=" + tree.height
+                    + " nodes=" + tree.nodes.size());
+            for (com.mario.assistant.domain.model.UiNode n : tree.nodes) {
+                if (!n.visible || !n.hasBounds()) continue;
+                String text = n.text == null ? "" : n.text.replace("\n", " ").trim();
+                if (text.isEmpty() && !n.clickable && !n.scrollable) continue;
+                Diag.i("MarioAdDiag", "dump-node " + text + " [" + n.left + "," + n.top + "-" + n.right + "," + n.bottom
+                        + "]" + (n.clickable ? " click" : "") + (n.scrollable ? " scroll" : "")
+                        + " clip=" + n.clipTop + ".." + n.clipBottom);
+            }
+            if (ocr.busy()) { Diag.i("MarioAdDiag", "dump ocr busy"); return; }
+            ocr.recognize(boxes -> {
+                StringBuilder sb = new StringBuilder("dump-ocr count=" + (boxes == null ? -1 : boxes.size()));
+                if (boxes != null) {
+                    for (com.mario.assistant.domain.model.TextBlock b : boxes) {
+                        sb.append(" | ").append(b.text).append("@").append(b.left).append(",").append(b.top)
+                                .append("-").append(b.right).append(",").append(b.bottom);
+                    }
+                }
+                Diag.i("MarioAdDiag", sb.toString());
+            }, error -> Diag.i("MarioAdDiag", "dump ocr fail=" + error));
+        });
         return true;
     }
     @Override public long now() { return SystemClock.elapsedRealtime(); }

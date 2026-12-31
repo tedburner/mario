@@ -9,7 +9,13 @@ public final class ActionGuard {
     public enum Surface {
         TASK_ROW, AD_PROMPT, SIGNIN, CLAIM, ENERGY_PAGE, DIALOG, NAVIGATION, CHECKIN,
         /** 签到收尾专用：完成标记出现后，成功弹窗上的领奖/关闭按钮。 */
-        CHECKIN_DISMISS
+        CHECKIN_DISMISS,
+        /** 蚂蚁庄园饲料任务面板与答题领奖按钮。 */
+        MANOR_TASK,
+        /** 蚂蚁庄园捐爱心蛋按钮：精确放行捐蛋，绝不含「捐款」。 */
+        MANOR_DONATE,
+        /** 芭芭农场任务面板、里程碑领肥、施肥与礼包领取按钮。 */
+        FARM_TASK
     }
 
     public static final class Decision {
@@ -92,6 +98,30 @@ public final class ActionGuard {
             }
             return Decision.deny("仅允许已知关闭与领奖按钮");
         }
+        if (surface == Surface.MANOR_DONATE) {
+            if ("去捐蛋".equals(text) || "立即捐蛋".equals(text)) {
+                return Decision.allow("庄园捐蛋入口");
+            }
+            return Decision.deny("庄园仅允许精确「去捐蛋/立即捐蛋」（不含捐款）");
+        }
+        if (surface == Surface.MANOR_TASK) {
+            if (isForbiddenText(text) || text.contains("捐款")) return Decision.deny("禁止交易/捐款类文案");
+            if ("去答题".equals(text) || "去完成".equals(text) || "答题选项".equals(text)) {
+                return Decision.allow("庄园饲料任务/答题入口");
+            }
+            if (text.contains("饲料") && (text.startsWith("领取") || text.startsWith("去领取")) && text.length() <= 12) {
+                return Decision.allow("庄园领取饲料");
+            }
+            return Decision.deny("庄园只允许答题/饲料任务白名单入口");
+        }
+        if (surface == Surface.FARM_TASK) {
+            if (isForbiddenText(text) || text.contains("捐款")) return Decision.deny("禁止交易/捐款类文案");
+            if ("去完成".equals(text) || "领取".equals(text) || "立即领肥".equals(text)
+                    || "立即领取".equals(text) || "刷新试试".equals(text) || "施肥".equals(text)) {
+                return Decision.allow("芭芭农场安全按钮");
+            }
+            return Decision.deny("芭芭农场仅允许白名单按钮（精确「施肥」，不含一键施肥）");
+        }
         if (surface == Surface.AD_PROMPT) {
             // 广告入口文案不设限，只拒绝会直接安装应用的按钮。
             if (text.contains("下载")) return Decision.deny("禁止下载");
@@ -102,5 +132,10 @@ public final class ActionGuard {
             if (text.contains(forbidden)) return Decision.deny("禁止交易/安装类文案：" + forbidden);
         }
         return Decision.allow(surface == Surface.TASK_ROW ? "任务行" : "页面导航");
+    }
+
+    private static boolean isForbiddenText(String text) {
+        for (String forbidden : FORBIDDEN) if (text.contains(forbidden)) return true;
+        return false;
     }
 }

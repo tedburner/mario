@@ -73,6 +73,35 @@ public class ActionGuardTest {
         assertFalse(ActionGuard.evaluate(ActionGuard.Surface.CLAIM, "").allowed);
     }
 
+    @Test public void manorDonateOnlyAllowsEggDonationNeverMoney() {
+        assertTrue(ActionGuard.evaluate(ActionGuard.Surface.MANOR_DONATE, "去捐蛋").allowed);
+        assertTrue(ActionGuard.evaluate(ActionGuard.Surface.MANOR_DONATE, "立即捐蛋").allowed);
+        assertFalse(ActionGuard.evaluate(ActionGuard.Surface.MANOR_DONATE, "去捐款").allowed);
+        assertFalse(ActionGuard.evaluate(ActionGuard.Surface.MANOR_DONATE, "立即捐款").allowed);
+        assertFalse(ActionGuard.evaluate(ActionGuard.Surface.MANOR_DONATE, "确认支付").allowed);
+    }
+
+    @Test public void manorTaskAndFarmTaskWhitelists() {
+        assertTrue(ActionGuard.evaluate(ActionGuard.Surface.MANOR_TASK, "去答题").allowed);
+        assertTrue(ActionGuard.evaluate(ActionGuard.Surface.MANOR_TASK, "去完成").allowed);
+        assertTrue(ActionGuard.evaluate(ActionGuard.Surface.MANOR_TASK, "领取90克饲料").allowed);
+        assertTrue(ActionGuard.evaluate(ActionGuard.Surface.MANOR_TASK, "去领取饲料").allowed);
+        assertTrue(ActionGuard.evaluate(ActionGuard.Surface.MANOR_TASK, "答题选项").allowed);
+        assertFalse(ActionGuard.evaluate(ActionGuard.Surface.MANOR_TASK, "去看看").allowed);
+        assertFalse(ActionGuard.evaluate(ActionGuard.Surface.MANOR_TASK, "立即购买").allowed);
+
+        assertTrue(ActionGuard.evaluate(ActionGuard.Surface.FARM_TASK, "去完成").allowed);
+        assertTrue(ActionGuard.evaluate(ActionGuard.Surface.FARM_TASK, "领取").allowed);
+        assertTrue(ActionGuard.evaluate(ActionGuard.Surface.FARM_TASK, "立即领肥").allowed);
+        assertTrue(ActionGuard.evaluate(ActionGuard.Surface.FARM_TASK, "立即领取").allowed);
+        assertTrue(ActionGuard.evaluate(ActionGuard.Surface.FARM_TASK, "施肥").allowed);
+        assertTrue(ActionGuard.evaluate(ActionGuard.Surface.FARM_TASK, "刷新试试").allowed);
+        assertFalse(ActionGuard.evaluate(ActionGuard.Surface.FARM_TASK, "一键施肥5次").allowed);
+        assertFalse(ActionGuard.evaluate(ActionGuard.Surface.FARM_TASK, "一键施肥").allowed);
+        assertFalse(ActionGuard.evaluate(ActionGuard.Surface.FARM_TASK, "去下单").allowed);
+        assertFalse(ActionGuard.evaluate(ActionGuard.Surface.FARM_TASK, "任意充值").allowed);
+    }
+
     @Test public void navigationRejectsTradeAndAcceptsEntry() {
         assertTrue(ActionGuard.evaluate(ActionGuard.Surface.NAVIGATION, "蚂蚁森林").allowed);
         assertTrue(ActionGuard.evaluate(ActionGuard.Surface.NAVIGATION, "福利中心").allowed);
