@@ -370,6 +370,30 @@ public final class WelfareTaskLocator {
         }
         return top;
     }
+
+    /**
+     * 书籍阅读页：没有书架页头，正文区挤满成行的长文本。
+     *
+     * 真机 2026-12-28 14:12：点「阅读1分钟」后起点直接打开上次读的书，帧里全是
+     * 「第一章今日宜出行…」「农历二月初二…」这类正文行，没有书架页头。旧逻辑只认书架列表，
+     * firstBook 恒为 null，干等到超时报「阅读解锁未完成」。
+     * 书架页正文区最多 4 行 ≥10 字（书名 + 作者 + 章节状态），阅读页一屏 12+ 行，取 6 行做门槛。
+     */
+    public static boolean isReaderPage(List<TextBlock> boxes, int height) {
+        if (boxes == null || height <= 0) return false;
+        int longLines = 0;
+        for (TextBlock box : boxes) {
+            if (box == null || box.text == null) continue;
+            String text = box.text.replace(" ", "");
+            if (box.top < height * 30 / 100 && text.contains("书架")) return false;
+            if (text.length() < 10) continue;
+            if (box.left >= box.right || box.top >= box.bottom) continue;
+            if (box.top < height * 12 / 100 || box.bottom > height * 82 / 100) continue;
+            if (++longLines >= 6) return true;
+        }
+        return false;
+    }
+
     private static TextBlock soleButton(List<TextBlock> boxes, TextBlock title, int width, String... labels) {
         if (title.left < 0 || title.right >= width || title.top >= title.bottom) return null;
         TextBlock result = null;

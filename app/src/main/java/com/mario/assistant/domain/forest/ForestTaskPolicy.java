@@ -24,7 +24,9 @@ public final class ForestTaskPolicy {
             // 以「无法自动回到奖励页」收场（整轮剩余任务漏做）。只跳这两类：用「乡音」「百度看」而非整个「百度」。
             "乡音", "百度看",
             // 真机 12-25：「当前落后快去赚能量反超吧」是 PK 横幅，被当成浏览任务点进去。
-            "反超"
+            "反超",
+            // 真机 12-28 奖励页：保险/小荷包类即使按钮是「去完成」也涉及开通、保障或授权，一律不做。
+            "保险", "参保", "车险", "小荷包"
     };
     /**
      * 奖励/天数进度碎片（真机 12-26：「417天/去保护」「153.5g12天/去领取」「376.5g13天/去看看」）。
@@ -144,7 +146,8 @@ public final class ForestTaskPolicy {
             return skip("当日任务已完成（" + c + "）");
         }
         CtaClassifier.Action action = CtaClassifier.classify(c);
-        if (action == CtaClassifier.Action.DONE) {
+        // 寻宝行的「继续看」虽然归为 DONE 类文案，但要多段任务重进寻宝页，不能被这里的 DONE 截走。
+        if (action == CtaClassifier.Action.DONE && !treasureContinue) {
             return new Decision(ForestTask.Kind.DONE, null, false, "已完成");
         }
         if (action == CtaClassifier.Action.REJECT) {

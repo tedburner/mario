@@ -5,6 +5,7 @@ import com.mario.assistant.domain.welfare.WelfareTaskLocator;
 
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.List;
 import org.junit.Test;
 import static org.junit.Assert.*;
 
@@ -402,5 +403,34 @@ public class WelfareTaskLocatorTest {
                 new TextBlock("参与活动领福利", 78, 2418, 413, 2471))));
         assertTrue(WelfareTaskLocator.isWelfareCenter(Collections.singletonList(
                 new TextBlock("阅读得积分", 88, 700, 300, 750))));
+    }
+
+    /** 真机 2026-12-28 14:12：点「阅读1分钟」后直接进阅读页（无书架页头），不能只认书架列表。 */
+    @Test public void recognizesReaderPageWithoutBookshelfHeader() {
+        List<TextBlock> reader = Arrays.asList(
+                new TextBlock("第一章今日宜出行,不宜", 345, 345, 800, 442),
+                new TextBlock("农历二月初二,宜出行。”", 345, 708, 900, 796),
+                new TextBlock("中雨哗啦啦的下着,落到地", 345, 867, 900, 940),
+                new TextBlock("上,溅起泥士的芳香,落到湖面", 345, 969, 900, 1042),
+                new TextBlock("上,荡起一圈圈涟,落到路人", 345, 1071, 900, 1144),
+                new TextBlock("的头顶,引起低声喝骂。", 345, 1174, 900, 1246),
+                new TextBlock("“谁说今天宜出行的,出门就", 345, 1323, 900, 1396),
+                new TextBlock("下雨。”陆阳抱怨了一句,有些后", 345, 1428, 900, 1498));
+        assertTrue(WelfareTaskLocator.isReaderPage(reader, 2670));
+        // 书架页（真机 12:41 帧）：页头 + 最多 4 行 ≥10 字，不能误判成阅读页。
+        List<TextBlock> shelf = Arrays.asList(
+                new TextBlock("书架浏览记录", 584, 591, 900, 646),
+                new TextBlock("主角搞抽象·穿越到1962年的东京", 200, 432, 900, 468),
+                new TextBlock("纯洁適小龙·817章末读", 200, 821, 900, 858),
+                new TextBlock("臧福生·3164章末读", 200, 1408, 900, 1444),
+                new TextBlock("最白的乌鸦·1427章未读", 200, 1701, 900, 1737),
+                new TextBlock("捞F人", 275, 744, 426, 791));
+        assertFalse(WelfareTaskLocator.isReaderPage(shelf, 2670));
+        // 福利中心任务页没有任何长正文行。
+        List<TextBlock> welfare = Arrays.asList(
+                new TextBlock("福利中心", 50, 120, 300, 170),
+                new TextBlock("限时广告加点", 50, 940, 400, 990),
+                new TextBlock("阅读1分钟", 800, 1240, 980, 1290));
+        assertFalse(WelfareTaskLocator.isReaderPage(welfare, 2670));
     }
 }

@@ -36,10 +36,20 @@ public final class AdFlow {
         return true;
     }
 
-    /** 广告链继续跳到另一个外部应用：保留首次进入的 15 秒计时，只扩展链路。 */
+    /**
+     * 广告链继续跳到另一个外部应用：保留首次进入的 15 秒计时，只扩展链路。
+     *
+     * 起点内详情页也会再拉起第三方应用（真机 2026-12-28 两次：起点内详情 2 秒后跳微信），
+     * 旧逻辑在 inApp 时拒绝扩展链路，把微信当成未识别的应用直接停掉整轮福利任务。
+     * 从站内详情跳出去时改记外部落地应用，到点后按外部链路切回起点。
+     */
     public boolean observeChainHop(String pkg) {
-        if (stage != Stage.VISITING || inApp || !isExternalApp(pkg)) return false;
-        if (!chain.isEmpty() && chain.get(chain.size() - 1).equals(pkg)) return false;
+        if (stage != Stage.VISITING || !isExternalApp(pkg)) return false;
+        if (!inApp && !chain.isEmpty() && chain.get(chain.size() - 1).equals(pkg)) return false;
+        if (inApp) {
+            inApp = false;
+            chain.clear();
+        }
         destination = pkg;
         if (chain.size() < MAX_CHAIN_HOPS) chain.add(pkg);
         return true;

@@ -1062,6 +1062,15 @@ public final class WelfareTaskRunner implements TaskRunner {
                 + " content=[" + content + "]");
         if (book == null) {
             priorBookTarget = null;
+            if (WelfareTaskLocator.isReaderPage(boxes, imageHeight)) {
+                // 真机 2026-12-28：点阅读入口后起点直接打开上次读的书，没有书架页可点第一本书，
+                // 已在正文页就直接开始计时，别等书架页头空转到超时。
+                readingPhase = 1;
+                readingStartedAt = now;
+                lastProgressAt = now;
+                log("已处于书籍阅读页，开始阅读 " + (READING_DURATION_MS / 1000) + " 秒。");
+                return;
+            }
             if (++bookScans >= 2 && hasOcrText(boxes, "书架")) {
                 // 书架内容识别不到但标签可见：点“书架”标签回到书架页
                 TextBlock tab = null;
@@ -1146,6 +1155,10 @@ public final class WelfareTaskRunner implements TaskRunner {
             return;
         }
         signinFrames = 0;
+        // 签到链路（去完成 → 携程页加载 → 立即签到 → 回起点）本身就可能吃掉 60~70 秒，
+        // 回来还要点「领奖励」并过里程碑/限时惊喜收尾闸门；不顺延 90 秒签到预算时，
+        // 真机 2026-12-28 15:05 在第 3 次回扫时被 deadline 掐断，报成「未找到可执行的广告任务入口」。
+        deadline = now + TASK_BUDGET_MS;
         beginReturnConfirmation(now, 5000);
         log("携程签到已点击，正在切回起点核对任务状态。");
     }
